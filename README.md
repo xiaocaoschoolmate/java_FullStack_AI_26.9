@@ -387,7 +387,5 @@ A：当前前端 `src/api/*.js` 的路由与后端 `@RequestMapping` 大面积�
 - [`docs/frontend/01-composition-api-guide.md`](docs/frontend/01-composition-api-guide.md) —— Composition API、响应式原理、SSE 流式输出三篇前端讲解
 - [`frontend/`](frontend/) —— Vue3 前端工程（`npm install && npm run dev`）
 - [`tools/check-api-contract.ps1`](tools/check-api-contract.ps1) —— 前端↔后端接口契约交叉核对脚本（防契约漂移）
-- [`docs/03-压测与调优报告.md`](docs/03-压测与调优报告.md) —— 1000 并发抢 100 张票的压测与调优报告（方法/基线/瓶颈定位/优化对比/简历话术/局限）
-- [`docs/04-面试话术与知识地图.md`](docs/04-面试话术与知识地图.md) —— 面试讲述（30秒/3分钟稿）、6 道高频题含追问预判、**并发与多线程专项**（7 个考点）、**登录鉴权与支付专项**（JWT 验签验期/jti 黑名单/越权防护/三层幂等/回调金额校验/验证码安全 6 个考点）、简历 STAR 模板、13 类知识地图 + **诚实口径表**
 - [`jmeter/smart-reserve-reservation.jmx`](jmeter/smart-reserve-reservation.jmx) —— JMeter 压测脚本
 - [`tools/loadtest/`](tools/loadtest/) —— 压测工具集（JDK21 虚拟线程压测器 + 建场次/指标采样脚本）
