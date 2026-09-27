@@ -108,7 +108,7 @@ MySQL 容器首次启动时会**自动执行** `sql/` 目录下的脚本（建�
 | MySQL                | `localhost:3306`         |库名 `smart_reserve`           |
 | Redis                | `localhost:6379`         | 无密码                                            |
 | RedisInsight（可视化管理台） | <http://localhost:8001>  | —                                              |
-| RabbitMQ 管理台         | <http://localhost:15672> | `admin` / `admin123456`，vhost `/smart-reserve` |
+| RabbitMQ 管理台         | <http://localhost:15672> | 账号密码见 `docker-compose.yml`，vhost `/smart-reserve` |
 
 
 ### 步骤 3：启动应用
