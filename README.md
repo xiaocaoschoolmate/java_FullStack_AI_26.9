@@ -343,7 +343,7 @@ pwsh -File tools/check-api-contract.ps1
 ## 七、常见问题
 
 **Q：`mvn` 报 `找不到或无法加载主类 org.codehaus.plexus.classworlds.launcher.Launcher`？**  
-A：`JAVA_HOME` 未设置或指向了错误目录。确认用户级环境变量 `JAVA_HOME` = `E:\Java\jdk\jdk-21.0.2`，然后**重启终端**。
+A：`JAVA_HOME` 未设置或指向了错误目录。确认用户级环境变量 `JAVA_HOME` 指向 **JDK 21 的安装根目录**（不是 `jre` 子目录，也不要指向旧版本 JDK），然后**重启终端**（环境变量改动对已打开的终端不生效）。
 
 **Q：启动报 `ClassNotFoundException: net.sf.jsqlparser.*`？**  
 A：MyBatis-Plus 3.5.9 起把 JSqlParser 拆成了独立依赖，必须显式引入 `mybatis-plus-jsqlparser`（pom 中已配置）。
@@ -386,3 +386,65 @@ A：当前前端 `src/api/*.js` 的路由与后端 `@RequestMapping` 大面积�
 - [`tools/check-api-contract.ps1`](tools/check-api-contract.ps1) —— 前端↔后端接口契约交叉核对脚本（防契约漂移）
 - [`jmeter/smart-reserve-reservation.jmx`](jmeter/smart-reserve-reservation.jmx) —— JMeter 压测脚本
 - [`tools/loadtest/`](tools/loadtest/) —— 压测工具集（JDK21 虚拟线程压测器 + 建场次/指标采样脚本）
+
+---
+
+## 九、Git 版本控制
+
+远程仓库为**私有仓库**，主分支 `main`。
+
+### 日常三步
+
+```bash
+git add .                              # 暂存本次改动
+git commit -m "feat: 这次改了什么"       # 提交到本地
+git push                               # 推送到 GitHub
+```
+
+### 常用查看命令
+
+```bash
+git status                  # 当前有哪些改动（最常用）
+git log --oneline -10       # 最近 10 条提交
+git diff                    # 看还没暂存的具体改动
+git diff --cached           # 看已暂存的具体改动
+```
+
+### 本仓库的三条约定
+
+| 约定 | 原因 |
+|---|---|
+| **不要用 `git add -f` 强推被忽略的文件** | `.gitignore` 挡住的都有理由，见下表 |
+| 新增脚本用相对路径或 `Path(__file__)` 推导 | 本项目目录改过名，硬编码绝对路径会失效 |
+| 提交信息用中文、说清「改了什么」 | 方便日后回溯 |
+
+### ⛔ 永不提交的内容
+
+| 路径 | 原因 |
+|---|---|
+| `resume_optimization/` | 真实简历、证件照 |
+| `docs/03-压测与调优报告.md`、`docs/04-面试话术与知识地图.md` | 个人材料 |
+| `jmeter/tokens.csv`、`.lt-*.txt` | 真实 JWT 与会话凭证 |
+| `frontend/node_modules/`、`target/` | 依赖与构建产物，可重新生成 |
+| `.env`、`application-local.yml` | 本地密钥配置 |
+
+> ⚠️ 一旦推送，即使事后删除，**git 历史里仍然存在**。所以这些内容必须在 push 之前就挡住。
+
+### 提交信息前缀参考
+
+| 前缀 | 用途 | 示例 |
+|---|---|---|
+| `feat:` | 新增功能 | `feat: 增加候补递补接口` |
+| `fix:` | 修复缺陷 | `fix: 修正超时取消的状态判断` |
+| `docs:` | 文档改动 | `docs: 补充压测报告结论` |
+| `refactor:` | 重构（行为不变） | `refactor: 抽取库存扣减方法` |
+| `chore:` | 杂项（配置/依赖/构建） | `chore: 升级 MyBatis-Plus 到 3.5.9` |
+| `test:` | 测试相关 | `test: 补 OrderStatus 边界用例` |
+
+### 推送失败的常见原因
+
+| 现象 | 原因与处理 |
+|---|---|
+| `failed to push some refs` | 远程有你本地没有的提交（如在网页上直接改过文件）→ 先 `git pull --rebase`，解决冲突后再 push |
+| `Authentication failed` | 凭据失效 → 重新登录 GitHub 凭据管理器 |
+| 连接超时 / `Connection was reset` | 网络不通 → 确认代理软件已启动，再重试 |
