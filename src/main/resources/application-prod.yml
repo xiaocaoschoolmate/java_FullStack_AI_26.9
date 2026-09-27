@@ -1,0 +1,136 @@
+# =====================================================================================
+#  prod 环境配置（生产）
+# =====================================================================================
+#  知识点（本文件的三条铁律）：
+#    1. 「无默认值」原则：所有敏感配置一律写 ${VAR} 而不给默认值。
+#       漏配时 Spring 启动直接抛 IllegalArgumentException，属于「启动期失败」而非「运行期事故」。
+#    2. 「显式关闭危险开关」原则：SQL 打印、Swagger、模拟支付、allowMultiQueries
+#       在开发期很方便，在生产都是安全隐患，必须显式覆盖关闭（而不是指望"记得别用"）。
+#    3. 「连接池按真实容量配」原则：生产参数必须基于压测结果，不能照抄开发值。
+# =====================================================================================
+
+spring:
+  # ---------- MySQL 数据源 ----------
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # ⚠️ 生产建议：MySQL 前置代理（如 ProxySQL）或用读写分离数据源，
+    #    并把 useSSL 打开、allowMultiQueries 关闭
+    url: jdbc:mysql://${DB_HOST}:${DB_PORT:3306}/${DB_NAME:smart_reserve}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=true&requireSSL=true&allowPublicKeyRetrieval=false&rewriteBatchedStatements=true&useServerPrepStmts=true&cachePrepStmts=true
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    hikari:
+      pool-name: SmartReserveHikariPool
+      minimum-idle: 20
+      # 生产值必须来自压测：连接数过多会导致 MySQL 侧线程争抢，吞吐反而下降
+      maximum-pool-size: ${DB_POOL_SIZE:100}
+      connection-timeout: 5000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+      connection-test-query: SELECT 1
+      leak-detection-threshold: 30000
+      # 连接初始化失败时快速失败，避免带着坏连接启动
+      initialization-fail-timeout: 10000
+
+  # ---------- Redis ----------
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      # ⚠️ 生产 Redis 必须设置密码，且禁止 bind 0.0.0.0 + 无密码的组合
+      password: ${REDIS_PASSWORD}
+      database: ${REDIS_DB:0}
+      timeout: 1000ms          # 生产更激进：抢票链路必须快速失败
+      connect-timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 500
+          max-idle: 100
+          min-idle: 50
+          max-wait: 1000ms
+        shutdown-timeout: 200ms
+
+  # ---------- RabbitMQ ----------
+  rabbitmq:
+    host: ${MQ_HOST}
+    port: ${MQ_PORT:5672}
+    username: ${MQ_USERNAME}
+    password: ${MQ_PASSWORD}
+    virtual-host: ${MQ_VHOST:/smart-reserve}
+    connection-timeout: 10000
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+      retry:
+        enabled: true
+        initial-interval: 1000ms
+        max-attempts: 3
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 30
+        concurrency: 10
+        max-concurrency: 50
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2.0
+          max-interval: 30000ms
+        default-requeue-rejected: false
+
+# ---------- MyBatis-Plus：生产关闭 SQL 打印 ----------
+mybatis-plus:
+  configuration:
+    # ⚠️ 生产绝不能打印 SQL：既拖慢性能（每条 SQL 都做字符串拼接），又泄露数据结构
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+# ---------- 接口文档：生产关闭 ----------
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+# ---------- 监控端点：生产收紧 ----------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      show-details: never
+
+# ---------- 业务配置：覆盖开发期的危险默认值 ----------
+biz:
+  # ⚠️ 生产环境必须启用 MQ —— 预约主链路的异步出票强依赖它
+  mq:
+    enabled: true
+  # ⚠️ 生产环境必须关闭模拟短信 —— 否则验证码会明文出现在日志里
+  auth:
+    mock-sms-enabled: false
+  jwt:
+    # 生产必须由环境变量注入，且长度 >= 32 字节
+    secret: ${JWT_SECRET}
+    expire-minutes: 60
+  reservation:
+    pay-timeout-minutes: 15
+    # ⚠️ 模拟支付在生产必须关闭，否则会造成「未真实付款却出票」
+    mock-payment-enabled: false
+    rate-limit-per-user-per-second: 3
+  ai:
+    enabled: ${AI_ENABLED:true}
+    chat-provider: ${AI_CHAT_PROVIDER}
+    chat-model: ${AI_CHAT_MODEL}
+    embedding-provider: ${AI_EMBEDDING_PROVIDER}
+    embedding-model: ${AI_EMBEDDING_MODEL}
+
+# ---------- 日志 ----------
+logging:
+  level:
+    root: warn
+    com.smartreserve: info
+  # 生产日志必须落盘并滚动，避免 stdout 被容器日志驱动无限增长
+  file:
+    name: /var/log/smart-reserve/application.log

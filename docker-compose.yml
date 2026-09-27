@@ -1,0 +1,131 @@
+# =====================================================================================
+#  本地中间件编排（Docker Compose）
+# =====================================================================================
+#  使用方式：
+#      docker compose up -d          启动全部
+#      docker compose ps             查看状态
+#      docker compose logs -f mysql  看某个服务日志
+#      docker compose down           停止（保留数据卷）
+#      docker compose down -v        停止并删除数据（⚠️ 数据会丢）
+#
+#  知识点：
+#    1. healthcheck + depends_on.condition 可以实现「等 MySQL 真正可连接后再启动应用」，
+#       但本地开发一般先起中间件、再手动启动应用，所以这里不加 depends_on 到应用。
+#    2. 命名卷（named volume）比 bind mount 性能好（尤其 Windows/WSL2 场景），
+#       且不会被误删。数据实际存在 Docker 的 volume 目录里。
+#    3. MySQL 官方镜像会在「数据卷为空」的首次启动时执行 /docker-entrypoint-initdb.d
+#       下的 *.sql。⚠️ 只要卷里已有数据，脚本就不会再执行——改了 SQL 需要 down -v 重来。
+# =====================================================================================
+
+services:
+
+  # ==================== MySQL 8.0 ====================
+  mysql:
+    image: mysql:8.0
+    container_name: sr-mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: smart_reserve
+      TZ: Asia/Shanghai
+    command:
+      # 知识点：以下是 MySQL 8 面向「开发/压测」的常用调优项
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      # 单次最大数据包（AI 文档分块文本可能较大）
+      - --max-allowed-packet=64M
+      # InnoDB 缓冲池，本地给 512M；生产按物理内存的 50%~70% 配
+      - --innodb-buffer-pool-size=512M
+      # 每秒刷盘策略：1=每次提交都刷（最安全）；2=每秒刷（性能好，崩溃可能丢 1s 数据）
+      # 本地压测用 2，生产资金表建议 1
+      - --innodb-flush-log-at-trx-commit=2
+      # 慢查询阈值，配合 slow_query_log 定位全表扫描
+      - --slow-query-log=1
+      - --long-query-time=1
+      # 关闭 binlog 可提升写入性能；需要主从/恢复时再打开
+      - --skip-log-bin
+    volumes:
+      - sr-mysql-data:/var/lib/mysql
+      # 初始化脚本目录：容器首次启动时按文件名顺序执行
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p123456"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - sr-network
+
+  # ==================== Redis Stack 7（含 RediSearch 向量检索） ====================
+  # 知识点：为什么用 redis-stack 而不是官方 redis:7？
+  #   Redis Stack = Redis + RediSearch + RedisJSON + RedisTimeSeries + RedisBloom。
+  #   本项目的 AI 客服需要「向量检索」，RediSearch 提供 HNSW 向量索引，
+  #   用它可以省掉单独部署 Milvus/PgVector 的成本，一个容器搞定缓存 + 向量库。
+  redis:
+    image: redis/redis-stack:7.4.0-v0
+    container_name: sr-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"   # Redis 服务端口
+      - "8001:8001"   # RedisInsight 可视化管理台：http://localhost:8001
+    environment:
+      # 本地开发不设密码；生产必须设置 REDIS_PASSWORD
+      REDIS_ARGS: >-
+        --appendonly yes
+        --appendfsync everysec
+        --maxmemory 1gb
+        --maxmemory-policy noeviction
+    volumes:
+      - sr-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - sr-network
+
+  # ==================== RabbitMQ 3.13（带管理台） ====================
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: sr-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"    # AMQP 协议端口（应用连接用）
+      - "15672:15672"  # 管理台：http://localhost:15672 （admin / admin123456）
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin123456
+      # ⚠️ 知识点：应用连接的 virtual-host 必须在这里预创建，否则连不上
+      #    官方镜像不支持通过环境变量创建 vhost，所以用 entrypoint 脚本创建
+      TZ: Asia/Shanghai
+    volumes:
+      - sr-rabbitmq-data:/var/lib/rabbitmq
+      - ./docker/rabbitmq-init.sh:/docker-entrypoint-initdb.d/rabbitmq-init.sh:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    networks:
+      - sr-network
+
+# ==================== 数据卷 ====================
+volumes:
+  sr-mysql-data:
+    driver: local
+  sr-redis-data:
+    driver: local
+  sr-rabbitmq-data:
+    driver: local
+
+# ==================== 网络 ====================
+# 知识点：自定义 bridge 网络内，容器可直接用「服务名」互相访问（Docker 内置 DNS）
+networks:
+  sr-network:
+    driver: bridge

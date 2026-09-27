@@ -1,0 +1,33 @@
+spring:
+  application:
+    name: order-service
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+        metadata:
+          version: v1.0.0
+          region: beijing
+
+      config:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+        file-extension: yaml
+        shared-configs:
+          - data-id: common-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          - data-id: redis-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          - data-id: mq-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+        extension-configs:
+          - data-id: order-service.yaml
+            group: DEFAULT_GROUP
+            refresh: true

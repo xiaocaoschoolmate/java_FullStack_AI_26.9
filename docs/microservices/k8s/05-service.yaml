@@ -1,0 +1,97 @@
+# =============================================================================
+# Service（服务）
+# =============================================================================
+# 作用：为一组 Pod 提供稳定的网络访问入口（IP + 端口）
+#
+# 核心问题：Pod 是短暂的（IP 不固定），Service 提供稳定的虚拟 IP（ClusterIP）
+#
+# 类比：Service = 前台总机，Pod = 员工分机
+#       客户打总机号码，总机自动转接到任意一个空闲员工
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ticket-service            # Service 名称（其他服务通过此名称访问）
+  namespace: smart-reserve
+  labels:
+    app: ticket-service
+spec:
+  # ---------- Service 类型 ----------
+  type: ClusterIP                 # 服务类型：
+                                  #   ClusterIP：集群内部访问（默认，最常用）
+                                  #   NodePort：每个节点开放端口（开发测试用）
+                                  #   LoadBalancer：云厂商负载均衡（生产用）
+                                  #   ExternalName：映射到外部 DNS
+
+  # ---------- 选择器 ----------
+  selector:
+    app: ticket-service           # 选择带有 app=ticket-service 标签的 Pod
+                                  # 自动将流量分发到这些 Pod
+
+  # ---------- 端口映射 ----------
+  ports:
+    - name: http
+      port: 8081                  # Service 暴露的端口（集群内访问用）
+      targetPort: 8081            # 转发到 Pod 的哪个端口（必须与 containerPort 一致）
+      protocol: TCP
+
+  # ---------- 会话保持 ----------
+  sessionAffinity: None           # None：随机分发（默认，推荐）
+                                  # ClientIP：同一客户端请求打到同一 Pod（会话保持）
+
+---
+# 订单服务 Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+  namespace: smart-reserve
+  labels:
+    app: order-service
+spec:
+  type: ClusterIP
+  selector:
+    app: order-service
+  ports:
+    - name: http
+      port: 8082
+      targetPort: 8082
+---
+# 客服服务 Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: customer-service
+  namespace: smart-reserve
+  labels:
+    app: customer-service
+spec:
+  type: ClusterIP
+  selector:
+    app: customer-service
+  ports:
+    - name: http
+      port: 8083
+      targetPort: 8083
+---
+# =============================================================================
+# Gateway Service（外部访问入口）
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-service
+  namespace: smart-reserve
+  labels:
+    app: gateway-service
+spec:
+  # 网关需要暴露给外部，使用 NodePort 或 LoadBalancer
+  type: NodePort
+  selector:
+    app: gateway-service
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30080       # 节点暴露的端口（范围 30000-32767）
+                            # 外部访问：http://<NodeIP>:30080

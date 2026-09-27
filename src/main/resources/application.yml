@@ -1,0 +1,298 @@
+# =====================================================================================
+#  AI智能客服 + 高并发预约双核平台 —— 主配置文件（所有环境共享）
+# =====================================================================================
+#  知识点：
+#    1. Spring Boot 配置加载优先级：命令行参数 > 环境变量 > profile 文件 > 主文件 > 默认值。
+#       所以敏感信息（密码/密钥）一律写成 ${ENV_VAR:默认值} 形式，
+#       生产环境只注入环境变量，配置文件里永远不出现明文。
+#    2. `${VAR:default}` 语法：冒号后为默认值。生产环境刻意「不给默认值」，
+#       这样漏配环境变量会直接启动失败（fail-fast），而不是静默用错配置。
+#    3. 不要把 dev/prod 的差异写在这里，本文件只放「与环境无关」的配置。
+# =====================================================================================
+
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    # 项目访问前缀。压测与网关路由都以它为基准，方便统一调整
+    context-path: /
+    encoding:
+      charset: UTF-8
+      force: true
+  # Tomcat 线程模型调优：这是"高并发"的第一道闸门
+  # 知识点：max-threads 决定同时处理请求的工作线程数；
+  #        accept-count 是等待队列长度，队列满后新连接被直接拒绝（不是超时）
+  tomcat:
+    threads:
+      max: 500          # 最大工作线程，压测时结合 CPU 核数调整（IO 密集型可适当放大）
+      min-spare: 50     # 最小空闲线程，避免流量突增时频繁创建线程
+    accept-count: 1000  # 全连接队列长度
+    max-connections: 10000  # 最大连接数（NIO 下包含 keep-alive 连接）
+    connection-timeout: 20000
+    uri-encoding: UTF-8
+
+spring:
+  application:
+    name: smart-reserve-platform
+
+  # 默认激活 dev；生产环境通过 SPRING_PROFILES_ACTIVE=prod 覆盖
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+
+  # ---------- Jackson 序列化策略 ----------
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null   # null 字段不参与序列化，减小响应体体积
+    serialization:
+      write-dates-as-timestamps: false      # 时间输出为字符串而非时间戳，前端友好
+      fail-on-empty-beans: false
+    deserialization:
+      fail-on-unknown-properties: false     # 前端多传字段不报错，提高接口兼容性
+
+  # ---------- Spring MVC ----------
+  mvc:
+    # 找不到处理器时抛 NoHandlerFoundException，交给 GlobalExceptionHandler 统一返回 404 结构
+    throw-exception-if-no-handler-found: true
+    pathmatch:
+      matching-strategy: PATH_PATTERN_PARSER  # Boot 3 默认策略，显式声明避免歧义
+  web:
+    resources:
+      add-mappings: false   # 关闭静态资源映射，避免 404 被静态资源处理器吞掉
+
+  # ---------- 文件上传（AI 知识库文档上传用） ----------
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 50MB       # 单个文件上限
+      max-request-size: 100MB   # 单次请求上限（支持一次传多个文档）
+
+  ai:
+    openai:
+      # ⚠️ 未配置真实 Key 时给一个占位值，保证应用能启动 ——
+      #    AI 模块由 biz.ai.enabled 总开关控制，未启用时不会真正调用模型
+      api-key: ${ZHIPU_API_KEY:${AI_API_KEY:not-configured}}
+      base-url: ${AI_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:qwen2.5:7b}
+          # ⚠️ temperature 必须低：客服场景要求「同一问题答案稳定」
+          #    0.2 让输出趋于确定，避免「同一问题每次答案不同」
+          temperature: 0.2
+          max-tokens: 1024
+      embedding:
+        options:
+          # ⚠️ Embedding 模型必须与 biz.ai.embedding-model 保持一致，
+          #    且【写入与检索必须用同一个模型】——换模型需全量重建向量
+          model: ${AI_EMBEDDING_MODEL:bge-m3}
+    # ⚠️ PgVector 独立数据源：本项目主库是 MySQL，而 PgVector 是 PostgreSQL 扩展，
+      #    两者必须用不同的 DataSource。未配置时 PgVector 不会初始化。
+  datasource:
+    pgvector:
+      url: ${PGVECTOR_URL:jdbc:postgresql://localhost:5432/smart_reserve_vector}
+      username: ${PGVECTOR_USERNAME:postgres}
+      password: ${PGVECTOR_PASSWORD:postgres}
+      driver-class-name: org.postgresql.Driver
+
+# ⚠️ 启用 Virtual Threads（JDK 21）
+#    RAG 链路是 IO 密集型（等待 Embedding / 向量库 / LLM），
+#    虚拟线程能用「一请求一线程」的同步写法获得高并发，
+#    且内存开销比平台线程池低 2~3 个数量级
+  threads:
+    virtual:
+      enabled: true
+
+# =====================================================================================
+#  MyBatis-Plus 配置
+# =====================================================================================
+mybatis-plus:
+  # Mapper XML 位置。注意：classpath*: 会扫描所有 jar 中的同名目录，多模块时更安全
+  mapper-locations: classpath*:/mapper/**/*.xml
+  # 实体类所在包，用于 XML 中 resultType 的短名解析
+  type-aliases-package: com.smartreserve.entity
+  global-config:
+    banner: false
+    db-config:
+      id-type: ASSIGN_ID        # 雪花算法生成 Long 型主键（分布式友好，不暴露业务量）
+      logic-delete-field: deleted   # 全局逻辑删除字段名
+      logic-delete-value: 1         # 已删除
+      logic-not-delete-value: 0     # 未删除
+      update-strategy: NOT_NULL     # update 时忽略 null 字段，避免误把字段更新为 null
+      insert-strategy: NOT_NULL
+      table-underline: true         # 驼峰转下划线：reservationOrder -> reservation_order
+  configuration:
+    map-underscore-to-camel-case: true    # 下划线列名自动映射到驼峰属性
+    cache-enabled: false                  # 关闭二级缓存（本项目用 Redis 做缓存，避免双缓存不一致）
+    call-setters-on-nulls: true           # 查询结果为 null 的字段也调用 setter，防止 Map 返回丢 key
+    # SQL 日志：开发期用 StdOutImpl 打印完整 SQL（含参数）
+    #   若日志刷屏（如 Outbox 轮询 1 秒一次），可改为 slf4j 并通过 logging.level 控制
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+# =====================================================================================
+#  接口文档（springdoc / OpenAPI 3）
+# =====================================================================================
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+    # 关闭时不需要登录即可访问（生产环境建议在网关层拦截）
+    disable-swagger-default-url: true
+  default-flat-param-object: true   # GET 请求的对象参数平铺展示，便于调试
+
+# =====================================================================================
+#  监控端点（供 Docker healthcheck 与压测观察）
+# =====================================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只暴露必要端点，生产环境不要用 "*"
+        include: health,info,metrics,threaddump
+  endpoint:
+    health:
+      show-details: when-authorized
+  health:
+    redis:
+      enabled: true
+    db:
+      enabled: true
+
+# ---------- 日志级别：统一为 INFO 及以上 ----------
+# 级别策略（2026-09-17 调整）：
+#   1. 全项目不打 DEBUG —— 定时任务（Outbox 投递 1 秒轮询一次）在 DEBUG 下每秒产出 3 行 SQL 日志
+#      （一天约 26 万行），会把控制台缓冲刷满、把真正有用的日志挤走。
+#   2. 需要临时排查 SQL / 链路细节时，只改本文件或 application-dev.yml 的级别，用完改回来。
+#   3. 日志同时写入 ./logs/（见 logback-spring.xml），排查历史问题看文件而不是控制台。
+logging:
+  level:
+    root: info
+    com.smartreserve: info
+    # MyBatis SQL 属 DEBUG 级，定在 info 即不打印；需要看 SQL 时临时改成 debug（trace 才带参数）
+    com.smartreserve.mapper: info
+    org.apache.ibatis: warn
+
+# =====================================================================================
+#  业务自定义配置（对应 com.smartreserve.config.properties 下的 @ConfigurationProperties）
+#  ⚠️ 知识点：自定义配置独立命名空间 biz.*，与框架配置隔离，避免键名冲突
+# =====================================================================================
+biz:
+  # ---------- 消息队列开关（重要） ----------
+  # 用途：控制 RabbitMQ 相关 Bean（交换机/队列/消费者）是否装配。
+  # 为什么需要这个开关：
+  #   若 RabbitMQ 未启动，SimpleMessageListenerContainer 会以极高的频率
+  #   反复重连并打印错误日志（每秒数十条），把日志文件瞬间刷爆，
+  #   同时掩盖真正的业务日志。
+  #   ⚠️ 但这不代表「业务可以不用 MQ」—— 预约主链路的异步出票强依赖 MQ，
+  #      开关只是让「本地还没装 RabbitMQ」时应用能干净启动。
+  # 生产环境必须为 true（application-prod.yml 中已显式设置）。
+  mq:
+    enabled: ${MQ_ENABLED:true}
+
+  # ---------- 鉴权 ----------
+  auth:
+    # 是否开启「模拟短信」：开启后验证码直接打印到日志，不调用真实短信服务。
+    # ⚠️ 生产环境必须为 false（application-prod.yml 中已显式关闭）——
+    #    否则验证码会出现在日志文件里，等于把验证码公开给所有能看日志的人。
+    mock-sms-enabled: ${MOCK_SMS_ENABLED:true}
+
+  jwt:
+    # 生产环境必须通过 JWT_SECRET 环境变量注入，长度 >= 32 字节
+    secret: ${JWT_SECRET:smart-reserve-dev-secret-key-please-change-in-production}
+    # Token 有效期（分钟）
+    expire-minutes: 120
+    # 请求头名称
+    header: Authorization
+    # Token 前缀
+    prefix: "Bearer "
+    # 白名单（不需要登录即可访问的路径）
+    # ⚠️ 白名单必须精确到路径，不要用 /** 大范围放行 —— 那是「忘记加鉴权」的常见原因
+    # ⚠️ 登录接口必须在白名单里：它是「获取 token 的手段」，
+    #    若它自己也需要 token，就形成了「鸡生蛋」的死循环
+    white-list:
+      # C 端鉴权（获取 token 的入口）
+      - /api/auth/**
+      # 运营端鉴权（⚠️ 极易遗漏！漏了会导致运营账号无法登录）
+      - /api/admin/auth/**
+      # 公开的浏览接口（未登录可看，登录后额外判断限购额度）
+      - /api/session/list
+      - /api/session/detail/**
+      # AI 问答允许游客提问（生产环境应移除并加限流，防止刷 LLM 额度）
+      - /api/ai/chat/ask
+      # 运维与文档
+      - /actuator/**
+      - /v3/api-docs/**
+      - /swagger-ui/**
+      - /swagger-ui.html
+      - /doc.html
+      - /error
+
+  # ---------- 预约业务规则 ----------
+  reservation:
+    # 支付超时时间（分钟）—— 对应状态机 10 PENDING_PAY -> 60 TIMEOUT_CLOSED
+    pay-timeout-minutes: 15
+    # 每人每场次默认限购数（可被 t_session.per_user_limit 覆盖）
+    default-per-user-limit: 2
+    # 候补递补后的支付时限（分钟）
+    waitlist-pay-timeout-minutes: 5
+    # 抢票接口限流：单用户每秒最大请求数
+    rate-limit-per-user-per-second: 5
+    # 放票前多少秒开始预热缓存
+    stock-preheat-ahead-seconds: 60
+    # 是否开启「模拟支付」（学习项目用，生产必须为 false）
+    mock-payment-enabled: true
+
+  # ---------- AI 客服 ----------
+  ai:
+    # 总开关。关闭时 /api/ai/** 接口返回「功能未启用」，避免未配 Key 时启动失败
+    enabled: ${AI_ENABLED:false}
+    # 对话模型：ollama(本地免费) / openai / dashscope(通义千问) / deepseek
+    chat-provider: ${AI_CHAT_PROVIDER:ollama}
+    chat-model: ${AI_CHAT_MODEL:qwen2.5:7b}
+    # 向量模型
+    embedding-provider: ${AI_EMBEDDING_PROVIDER:ollama}
+    embedding-model: ${AI_EMBEDDING_MODEL:bge-m3}
+    # 向量库：redis(Redis Stack/RediSearch，本项目默认，省一个中间件) / pgvector / milvus
+    vector-store: redis
+    # 向量维度（bge-m3 = 1024，text-embedding-3-small = 1536）
+    embedding-dimension: 1024
+    # 检索召回数量
+    retrieve-top-k: 8
+    # 重排后送入 Prompt 的数量
+    rerank-top-n: 3
+    # 相似度阈值：低于该值判定「知识库无答案」，走兜底话术（防止 LLM 幻觉）
+    score-threshold: 0.6
+    # 单次回答允许消耗的最大 token
+    max-tokens: 1024
+    # 文档分块参数
+    chunk-size: 512
+    chunk-overlap: 128
+    # 单次最多上传文档大小（字节）
+    max-document-size: 52428800
+    # 单文档抽取的字符数上限（防止大 PDF 撑爆内存）
+    max-text-length: 500000
+    # ---------- 文件存储 ----------
+    # local = 本地磁盘（开发默认，零依赖）；minio = 对象存储（生产方案）
+    # ⚠️ 做成可切换是为了「本地无 MinIO 时也能跑通 RAG 全链路」
+    storage-type: ${AI_STORAGE_TYPE:local}
+    local-storage-path: ./data/ai-docs
+    minio:
+      endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+      access-key: ${MINIO_ACCESS_KEY:}
+      secret-key: ${MINIO_SECRET_KEY:}
+      bucket: ${MINIO_BUCKET:smart-reserve}
+      # 预签名 URL 有效期（秒）——不宜过长，链接泄露后在有效期内可被任意访问
+      presigned-expiry-seconds: 3600
+
+# =====================================================================================
+#  Spring AI 配置
+# =====================================================================================
+#  ⚠️ 这里配置的是「OpenAI 兼容协议」的接入点，通过改 base-url 可切换到任意厂商：
+#     Ollama       → http://localhost:11434/v1   （本地，免费，推荐）
+#     DeepSeek     → https://api.deepseek.com
+#     通义千问      → https://dashscope.aliyuncs.com/compatible-mode/v1
+#     智谱 GLM     → https://open.bigmodel.cn/api/paas/v4
+#     月之暗面 Kimi → https://api.moonshot.cn/v1
+# =====================================================================================

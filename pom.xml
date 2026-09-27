@@ -1,0 +1,592 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+=====================================================================================
+  AI智能客服 + 高并发预约双核平台 —— Maven 构建文件
+=====================================================================================
+  知识点：
+    1. spring-boot-starter-parent 提供「依赖版本仲裁（BOM）」+「插件默认配置」+「资源过滤」，
+       所以下方绝大多数依赖都不需要写 <version>（由 parent 统一锁定，避免版本漂移）。
+    2. <java.version>21</java.version> 会被 parent 传递给 maven-compiler-plugin，
+       等价于 javac 的 release 21 参数，同时锁定 source/target，避免 JDK 版本不一致导致的编译差异。
+    3. maven-compiler-plugin 必须开启 <parameters>true</parameters>：
+       Spring MVC 靠「方法参数名」绑定 @RequestParam/@PathVariable（不写 name 属性时），
+       MyBatis 靠参数名映射 #{xxx}，反射默认拿不到参数名（编译后变成 arg0/arg1）。
+       Spring Boot parent 已默认开启，此处显式声明是为了「看得见」。
+    4. 依赖顺序遵循「由内到外」：核心框架 → 持久层 → 缓存 → 消息 → 工具 → 文档 → 测试。
+=====================================================================================
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- ========== 1. 继承 Spring Boot 官方父 POM（版本仲裁核心） ========== -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.3.5</version>
+        <relativePath/> <!-- 空值表示从仓库拉取，不从上级目录找 -->
+    </parent>
+
+    <!-- ========== 2. 本工程坐标 ========== -->
+    <groupId>com.smartreserve</groupId>
+    <artifactId>smart-reserve-platform</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <name>smart-reserve-platform</name>
+    <description>AI智能客服 + 高并发预约双核平台</description>
+
+    <!-- ========== 3. 全局属性（版本统一在这里改，不要在依赖里散落写死） ========== -->
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <!-- 第三方组件版本（Spring Boot BOM 未管理的才需要自己定） -->
+        <mybatis-plus.version>3.5.9</mybatis-plus.version>
+        <redisson.version>3.35.0</redisson.version>
+        <springdoc.version>2.6.0</springdoc.version>
+        <hutool.version>5.8.32</hutool.version>
+        <sentinel.version>1.8.8</sentinel.version>
+        <spring-ai.version>1.0.0</spring-ai.version>
+        <tika.version>2.9.2</tika.version>
+        <minio.version>8.5.17</minio.version>
+        <postgresql.version>42.7.4</postgresql.version>
+        <!--
+            Lombok 版本覆盖：
+            Spring Boot 3.3.5 默认带 1.18.34，该版本在 JDK 21.0.2 上存在
+            ExceptionInInitializerError (TypeTag :: UNKNOWN) 的已知兼容性问题。
+            升级到 1.18.36 可解决。
+        -->
+        <lombok.version>1.18.36</lombok.version>
+    </properties>
+
+    <!--
+        ⚠️ Spring AI 需要额外引入 BOM（不在 Spring Boot 官方 BOM 中管理）。
+        知识点：import scope 的 BOM 只用于「版本仲裁」，不会引入任何实际依赖。
+    -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+
+        <!-- ==================== 一、Web 核心 ==================== -->
+        <!--
+            spring-boot-starter-web
+            用途：内嵌 Tomcat + Spring MVC + Jackson(JSON) 三件套。
+            内含：spring-web / spring-webmvc / tomcat-embed-core / jackson-databind。
+            知识点：Spring Boot 3 起所有 javax.* 全部迁移到 jakarta.*（Jakarta EE 9+），
+                   这是 Boot 2 → 3 升级最大的破坏性变更。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!--
+            spring-boot-starter-validation
+            用途：JSR-380 Bean Validation 实现（Hibernate Validator），支持 @NotNull/@NotBlank/@Min 等。
+            知识点：必须显式引入！Spring Boot 2.3 之后 validation 已从 web starter 中移除。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <!--
+            spring-boot-starter-aop
+            用途：AOP 切面能力。本项目用于 ① 操作审计日志 ② 接口耗时统计 ③ 分布式锁注解。
+            知识点：Spring Boot 自动配置会开启 proxyTargetClass=true（CGLIB 代理），
+                   所以 Service 不实现接口也能被增强。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+
+        <!--
+            spring-boot-starter-actuator
+            用途：暴露 /actuator/health、/actuator/metrics，供 Docker healthcheck 与压测时观察。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!-- ==================== 二、持久层 ==================== -->
+        <!--
+            mybatis-plus-spring-boot3-starter
+            用途：MyBatis-Plus 对 Spring Boot 3 的专用 starter。
+            知识点：⚠️ Boot 3 必须用 xxx-spring-boot3-starter，用普通 xxx-spring-boot-starter 会因
+                   自动配置注册方式（spring.factories → AutoConfiguration.imports）不兼容而失效。
+            提供能力：BaseMapper 通用 CRUD、LambdaQueryWrapper 类型安全查询、
+                     分页插件、乐观锁插件、逻辑删除、字段自动填充。
+        -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+
+        <!--
+            mybatis-plus-jsqlparser
+            用途：MyBatis-Plus 3.5.9 起把 JSqlParser（SQL 解析器）拆成了独立可选依赖。
+            知识点：⚠️ 不引入这个包，PaginationInnerInterceptor 分页插件会启动报
+                   ClassNotFoundException: net.sf.jsqlparser.*。这是 3.5.9 最容易踩的坑。
+        -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+
+        <!--
+            mysql-connector-j
+            用途：MySQL 8.0 官方 JDBC 驱动（旧坐标 mysql:mysql-connector-java 已废弃）。
+            知识点：scope=runtime —— 编译期不需要驱动类，只有运行时才加载，避免业务代码误引用驱动 API。
+        -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!--
+            HikariCP（连接池）
+            用途：Spring Boot 默认连接池。
+            知识点：不需要显式引入，spring-boot-starter-jdbc 已传递依赖；
+                   通过 spring.datasource.hikari.* 调参（最大连接数、连接超时、泄露检测）。
+        -->
+
+        <!-- ==================== 三、缓存 / 并发 ==================== -->
+        <!--
+            spring-boot-starter-data-redis
+            用途：Redis 客户端封装，默认使用 Lettuce（基于 Netty，线程安全，支持异步/响应式）。
+            知识点：默认的 RedisTemplate 用 JDK 序列化 → 存进去是乱码且占空间，
+                   所以本项目在 RedisConfig 中自定义了 StringRedisSerializer + GenericJackson2JsonRedisSerializer。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <!--
+            commons-pool2
+            用途：Lettuce 连接池（spring.lettuce.pool.* 配置生效的前提）。
+            知识点：不引入这个包，lettuce.pool 配置会被静默忽略，高并发下每次新建连接。
+        -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-pool2</artifactId>
+        </dependency>
+
+        <!--
+            redisson（核心包，非 starter）
+            用途：分布式锁（RLock）、限流器（RRateLimiter）、原子计数器、延迟队列。
+            知识点：⚠️ 本项目刻意不引 redisson-spring-boot-starter，
+                   因为它会接管 Redis 自动配置、覆盖 RedisTemplate、且版本与 Boot 强绑定。
+                   只引核心包 + 在 RedisConfig 里手工构造 RedissonClient，控制权更清晰，
+                   也避免"Lettuce 和 Redisson 双客户端配置打架"的经典问题。
+        -->
+        <dependency>
+            <groupId>org.redisson</groupId>
+            <artifactId>redisson</artifactId>
+            <version>${redisson.version}</version>
+        </dependency>
+
+        <!-- ==================== 四、消息队列 ==================== -->
+        <!--
+            spring-boot-starter-amqp
+            用途：RabbitMQ 客户端（Spring AMQP）。
+            知识点：本项目用 RabbitMQ 实现两个异步能力：
+                   ① 异步出票（削峰）：抢票接口只做 Redis 预扣 + 落库，出票走 MQ；
+                   ② 15 分钟延时取消：用「TTL + 死信交换机(DLX)」实现，无需安装延时插件。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+
+        <!-- ==================== 五、流量防护（Sentinel） ==================== -->
+        <!--
+            为什么用「Sentinel 核心包」而不是 spring-cloud-starter-alibaba-sentinel？
+            ┌────────────────────┬──────────────────────────┬──────────────────────────┐
+            │ 维度               │ Spring Cloud Starter     │ 核心包（本项目）          │
+            ├────────────────────┼──────────────────────────┼──────────────────────────┤
+            │ 依赖数量           │ 20+ jar（含整个 Spring   │ 4 个 jar，无 Spring Cloud │
+            │                    │ Cloud BOM）              │ 传递依赖                  │
+            │ 版本矩阵风险       │ ⚠️ 高：Spring Boot /     │ ✅ 无：sentinel-core 不依赖 │
+            │                    │ Spring Cloud / Alibaba   │ Spring 版本               │
+            │                    │ 三者版本必须严格匹配     │                          │
+            │ 自动配置           │ 自动注入 + 自动埋点      │ 需手写 SentinelConfig     │
+            │                    │                          │ （但也因此「看得见」）     │
+            │ 适合场景           │ 已有 Spring Cloud 体系   │ 单体项目、学习项目        │
+            └────────────────────┴──────────────────────────┴──────────────────────────┘
+            本项目的取舍：用核心包。理由是「版本矩阵风险」远大于「省几行配置」的收益 ——
+            学习项目最怕的就是「启动报 NoSuchMethodError，排查半天发现是版本不兼容」。
+        -->
+        <!--
+            sentinel-core
+            用途：Sentinel 的限流、熔断、系统保护内核（无 Spring 依赖，纯 Java）。
+            知识点：Sentinel 的限流算法是「滑动窗口」——
+                   把 1 秒切成多个时间窗（默认 2 个，可通过配置调整），
+                   统计最近 N 个窗口的通过数，从而平滑掉「固定窗口的临界突刺」问题。
+        -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-core</artifactId>
+            <version>${sentinel.version}</version>
+        </dependency>
+
+        <!--
+            sentinel-annotation-aspectj
+            用途：提供 @SentinelResource 注解与 SentinelResourceAspect 切面。
+            知识点：⚠️ 它只提供「切面类」，不会自动注册为 Bean。
+                   必须在 SentinelConfig 里手动 @Bean 注册
+                   （这是不用 starter 的代价，也是理解 Spring AOP 的好机会）。
+        -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-annotation-aspectj</artifactId>
+            <version>${sentinel.version}</version>
+        </dependency>
+
+        <!--
+            sentinel-transport-simple-http
+            用途：与 Sentinel Dashboard（控制台）通信 —— 上报实时指标、接收规则推送。
+            知识点：⚠️ 这是「可选」依赖。不引它也能用 Sentinel，
+                   只是规则只能在代码里写死，无法通过控制台动态调整。
+                   本项目引入它是为了演示「控制台改阈值无需重启」的能力。
+            控制台启动方式：java -jar E:\Maven\Sentinel\sentinel-dashboard-1.8.8.jar
+        -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-transport-simple-http</artifactId>
+            <version>${sentinel.version}</version>
+        </dependency>
+
+        <!-- ==================== 七、AI / RAG ==================== -->
+        <!--
+            spring-ai-starter-model-openai
+            用途：Spring AI 的 OpenAI 模型接入（ChatModel + EmbeddingModel 自动装配）。
+
+            ⚠️ 为什么用 openai 而不是专门的 ollama starter？
+              OpenAI 的 API 格式已成为「事实标准」，大量国产模型与本地模型都兼容它：
+                · Ollama        → http://localhost:11434/v1   （完全兼容）
+                · DeepSeek      → https://api.deepseek.com
+                · 通义千问      → https://dashscope.aliyuncs.com/compatible-mode/v1
+                · 智谱 GLM      → https://open.bigmodel.cn/api/paas/v4
+                · 月之暗面 Kimi → https://api.moonshot.cn/v1
+              用一个 starter 通过改 base-url 就能切换所有厂商，
+              避免为每个厂商引一个 starter（依赖膨胀）。
+              只有需要 Ollama 特有功能（如本地模型管理）时才需要专门的 ollama starter。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-openai</artifactId>
+        </dependency>
+
+        <!--
+            spring-ai-pgvector-store
+            用途：PgVector 向量库的 Spring AI 适配（PgVectorStore 类）。
+
+            ⚠️ 为什么引「核心包」而不是「starter」？
+              starter 会自动装配 PgVectorStore 并要求一个可用的 PostgreSQL 数据源。
+              若 PostgreSQL 未启动，应用会【启动失败】——
+              这会让「只想跑通预约主链路」的开发者在本地寸步难行。
+              本项目用核心包 + @ConditionalOnProperty 手动装配，
+              未配置 PgVector 时自动降级到 Redis 向量库（见 VectorStoreConfig）。
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-pgvector-store</artifactId>
+        </dependency>
+
+        <!--
+            postgresql 驱动
+            用途：连接 PgVector（PostgreSQL + pgvector 扩展）。
+            知识点：⚠️ 与 MySQL 驱动共存不冲突 ——
+                   Spring Boot 的多数据源场景下，不同 DataSource 用不同的驱动类。
+                   本项目通过 @ConfigurationProperties 单独构造 PgVector 的 DataSource。
+        -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${postgresql.version}</version>
+        </dependency>
+
+        <!--
+            tika-core
+            ⚠️ 必须【显式】引入 —— 这是一个非常隐蔽的依赖坑：
+               tika-parsers-standard-package 里的各个 parser 模块
+               把 tika-core 声明为 provided（因为它们是「可插拔模块」，
+               设计上假设宿主已经提供了 core）。
+               结果就是：只引 tika-parsers-standard-package 时，
+               org.apache.tika.exception / metadata / parser 等包全部找不到，
+               编译报「程序包不存在」。
+               ⚠️ 排查方法：mvn dependency:tree | grep tika-core，
+                  如果输出为空，就是这个问题。
+            用途：Tika 的核心 API（Tika 门面、Parser 接口、Metadata、SAX 处理器）。
+        -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-core</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
+
+        <!--
+            commons-io
+            ⚠️ 必须显式引入 —— 与 tika-core 是同一类「不传递依赖」的坑：
+               Tika 的 parser 模块把 commons-io 声明为 optional，
+               运行时会抛 NoClassDefFoundError: org/apache/commons/io/input/ChecksumInputStream。
+               ⚠️ 这个错误的特点是【编译期完全正常，只有运行时才炸】——
+                  因为它只在解析 PDF/Office 时才被加载（懒加载）。
+            用途：Tika 解析器内部依赖的 IO 工具（ChecksumInputStream 等）。
+        -->
+        <dependency>
+            <groupId>commons-io</groupId>
+            <artifactId>commons-io</artifactId>
+            <version>2.15.1</version>
+        </dependency>
+
+        <!--
+            tika-parsers-standard-package
+            用途：Apache Tika 的「标准解析器全家桶」，支持 PDF / Word / Excel / PPT / HTML / TXT 等。
+
+            知识点：Tika 的核心价值是【格式无关的文本抽取】——
+                   它用「自动检测 + 委托给对应解析器」的方式，
+                   让业务代码只需要一行 `tika.parseToString(inputStream)`，
+                   不用为每种格式写 if-else。
+                   ⚠️ 代价是这个包很大（约 60MB，含 PDFBox、POI 等），
+                      生产环境若只需要 PDF，应改用 tika-parser-pdf-module 精简。
+        -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parsers-standard-package</artifactId>
+            <version>${tika.version}</version>
+            <exclusions>
+                <!-- 排除 Tika 自带的日志实现，避免与 logback 冲突（SLF4J 多绑定警告） -->
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-simple</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!--
+            minio
+            用途：MinIO 对象存储客户端（S3 协议兼容）。
+            知识点：⚠️ MinIO 客户端要求 OkHttp 4.x，若项目里有其他 OkHttp 版本会冲突。
+                   本项目无其他 OkHttp 依赖，直接引入即可。
+                   生产环境若用阿里云 OSS / 腾讯云 COS，API 与 S3 高度相似，
+                   只需替换客户端实现（见 FileStorageService 的抽象设计）。
+        -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+            <version>${minio.version}</version>
+        </dependency>
+
+        <!-- ==================== 八、安全 ==================== -->
+        <!--
+            spring-security-crypto
+            用途：仅引入 Spring Security 的加密模块（BCryptPasswordEncoder、PasswordEncoder）。
+            知识点：⚠️ 这是 Spring Security 的「独立加密包」，体积约 120KB 且无强制传递依赖，
+                   不需要引入完整的 spring-boot-starter-security。
+                   本项目只用到「运营账号密码加密」与「JWT 签发/校验」，
+                   自己实现 Filter 更可控（也更能体现对鉴权原理的理解）。
+            为什么必须用 BCrypt 而不是 MD5：
+              ① 自带随机盐（每次加密结果不同，彩虹表失效）
+              ② 计算强度可调（strength 参数），可随硬件发展提升
+              ③ 慢哈希设计（约 100ms/次），正常登录无感但让暴力破解不可行
+              ⚠️ MD5/SHA1 是「快哈希」，为校验完整性设计，绝不能用于存密码
+        -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+        </dependency>
+
+        <!-- ==================== 九、工具 ==================== -->
+        <!--
+            lombok
+            用途：@Data/@Builder/@Slf4j/@RequiredArgsConstructor 消除样板代码。
+            知识点：scope=provided（编译期生效、不打包），optional=true 防止传递依赖给下游。
+        -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+
+        <!--
+            hutool-all
+            用途：国产工具库，本项目主要用 StrUtil / IdUtil（雪花ID）/ DateUtil / BeanUtil / JSONUtil。
+            知识点：学习项目用它可以少写大量工具类；生产环境若在意包体积，可只引 hutool-core。
+        -->
+        <dependency>
+            <groupId>cn.hutool</groupId>
+            <artifactId>hutool-all</artifactId>
+            <version>${hutool.version}</version>
+        </dependency>
+
+        <!--
+            spring-boot-configuration-processor
+            用途：编译期为 @ConfigurationProperties 生成元数据，
+                  使 application.yml 里写自定义配置时有 IDE 自动补全与文档提示。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- ==================== 十、接口文档 ==================== -->
+        <!--
+            springdoc-openapi-starter-webmvc-ui
+            用途：基于 OpenAPI 3 规范自动生成接口文档，UI 地址 /swagger-ui.html。
+            知识点：⚠️ 为什么不用 Knife4j？
+                   国内常用的 knife4j-openapi3-jakarta-spring-boot-starter:4.5.0 内置的是
+                   springdoc 2.3.0，与 Spring Boot 3.3 的 Spring MVC 6.1 存在
+                   PathPatternParser 兼容问题（启动报错或文档空白）。
+                   springdoc 2.6.0 才正式适配 Boot 3.3。若要 Knife4j 的漂亮皮肤，
+                   可在 4.6.x 发布后替换，UI 层不影响业务代码。
+        -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- ==================== 十一、测试 ==================== -->
+        <!--
+            spring-boot-starter-test
+            用途：JUnit 5 + Mockito + AssertJ + spring-test。
+            知识点：默认 scope=test，不参与打包。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+            spring-rabbit-test
+            用途：RabbitMQ 消费者测试支持（@RabbitListenerTest / TestRabbitTemplate）。
+        -->
+        <dependency>
+            <groupId>org.springframework.amqp</groupId>
+            <artifactId>spring-rabbit-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+    </dependencies>
+
+    <!-- ========== 4. 构建配置 ========== -->
+    <build>
+        <finalName>${project.artifactId}</finalName>
+
+        <plugins>
+            <!--
+                spring-boot-maven-plugin
+                用途：打「可执行 fat jar」（内置依赖 + 启动脚本），java -jar 即可运行。
+                知识点：repackage 目标会把普通 jar 重打包，原始 jar 保留为 .jar.original。
+            -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <!-- Lombok 只在编译期需要，不打进产物 -->
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+
+            <!--
+                maven-compiler-plugin
+                用途：显式声明编译参数。
+                知识点：
+                  1. <release>21</release> 比 source/target 更严格，会同时校验 JDK API 可用性，
+                     避免"用高版本 JDK 编译、在低版本 JVM 上跑"的 NoSuchMethodError。
+                  2. <parameters>true</parameters> 保留方法参数名（Spring MVC 参数绑定 + MyBatis 必备）。
+                  3. <annotationProcessorPaths> 显式声明 Lombok 注解处理器，
+                     避免与 spring-boot-configuration-processor 冲突时 Lombok 静默失效。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <release>${maven.compiler.release}</release>
+                    <parameters>true</parameters>
+                    <encoding>UTF-8</encoding>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
+                        <path>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-configuration-processor</artifactId>
+                            <version>${project.parent.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+
+            <!--
+                maven-resources-plugin
+                用途：开启资源过滤（@..@ 占位符），让 application.yml 能读取 pom 里的版本号。
+                知识点：Spring Boot parent 已把过滤分隔符从 ${} 改成 @..@，
+                       避免与 Spring 自身的 ${} 占位符冲突。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <configuration>
+                    <delimiters>
+                        <delimiter>@</delimiter>
+                    </delimiters>
+                    <useDefaultDelimiters>false</useDefaultDelimiters>
+                </configuration>
+            </plugin>
+        </plugins>
+
+        <resources>
+            <!-- 主资源：application*.yml 开启过滤，可写 @project.version@ -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>**/*.yml</include>
+                    <include>**/*.yaml</include>
+                    <include>**/*.properties</include>
+                </includes>
+            </resource>
+            <!-- 其余资源（mapper XML、静态文件）：不开启过滤，避免 XML 里的 ${} 被误替换 -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>**/*.yml</exclude>
+                    <exclude>**/*.yaml</exclude>
+                    <exclude>**/*.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
+    </build>
+
+</project>

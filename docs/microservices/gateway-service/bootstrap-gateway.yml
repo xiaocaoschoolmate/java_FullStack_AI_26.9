@@ -1,0 +1,73 @@
+# =============================================================================
+# 网关服务 bootstrap.yml
+# =============================================================================
+
+spring:
+  application:
+    name: gateway-service
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+      config:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+        file-extension: yaml
+        shared-configs:
+          - data-id: common-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+        extension-configs:
+          - data-id: gateway-service.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          - data-id: gateway-routes.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          - data-id: sentinel-rules.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+
+    # ---------- Gateway 核心配置 ----------
+    gateway:
+      # 开启服务发现（配合 lb:// 负载均衡）
+      discovery:
+        locator:
+          enabled: true          # 自动根据服务名创建路由
+          lower-case-service-id: true
+
+      # 全局跨域配置
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOrigins: "*"
+            allowedMethods: "*"
+            allowedHeaders: "*"
+            allowCredentials: false
+            maxAge: 3600
+
+      # 全局过滤器（除了代码中的 GlobalFilter，还有内置过滤器）
+      default-filters:
+        # 请求重试
+        - name: Retry
+          args:
+            retries: 2
+            statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE
+        # 响应超时
+        - name: SetResponseTimeout
+          args:
+            responseTimeout: 30000
+
+server:
+  port: 8080
+
+# ---------- 日志（Gateway 层单独配置） ----------
+logging:
+  level:
+    org.springframework.cloud.gateway: debug
+    com.smartreserve.gateway: debug
+    reactor.netty: info

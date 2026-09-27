@@ -1,0 +1,35 @@
+# =============================================================================
+# Data ID: common-shared.yaml
+# Group: DEFAULT_GROUP
+# 用途：所有微服务共享的公共配置
+# =============================================================================
+
+# ---------- 日志配置 ----------
+logging:
+  level:
+    root: info
+    com.smartreserve: debug
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] [%-5level] [%X{traceId}] %logger{50} - %msg%n"
+
+# ---------- 统一响应包装 ----------
+server:
+  servlet:
+    context-path: /
+
+# ---------- Jackson 序列化 ----------
+spring:
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null
+
+# ---------- Actuator 健康检查 ----------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when_authorized

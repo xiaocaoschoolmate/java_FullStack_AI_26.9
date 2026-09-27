@@ -1,0 +1,49 @@
+[
+  {
+    "resource": "ticket-service-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 1000,
+    "intervalSec": 1,
+    "controlBehavior": 1,
+    "burst": 100,
+    "warmUpPeriodSec": 10,
+    "paramItem": {
+      "parseStrategy": 0
+    }
+  },
+  {
+    "resource": "order-service-route",
+    "resourceMode": 0,
+    "grade": 1,
+    "count": 200,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "paramItem": {
+      "parseStrategy": 2,
+      "fieldName": "X-User-Id"
+    }
+  },
+  {
+    "resource": "customer-service-route",
+    "resourceMode": 0,
+    "grade": 0,
+    "count": 50,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "paramItem": {
+      "parseStrategy": 0
+    }
+  },
+  {
+    "resource": "global-ip-limit",
+    "resourceMode": 1,
+    "grade": 1,
+    "count": 100,
+    "intervalSec": 1,
+    "controlBehavior": 0,
+    "paramItem": {
+      "parseStrategy": 1
+    }
+  }
+]

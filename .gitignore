@@ -1,0 +1,93 @@
+# =====================================================================================
+#  Git 忽略规则
+# =====================================================================================
+#  知识点：遵循「宁可多忽略、不可误提交」原则。
+#          ⚠️ 特别提醒：application-prod.yml 里虽然只有占位符，
+#             但如果本地调试时填过真实密码，一定要确认没被提交。
+#             更稳妥的做法是把本地覆盖配置放在 application-local.yml 并加入本文件。
+# =====================================================================================
+
+# ---------- 构建产物 ----------
+target/
+!.mvn/wrapper/maven-wrapper.jar
+*.jar
+*.war
+*.ear
+*.class
+*.original
+
+# ---------- IDE ----------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+
+# ---------- 日志 ----------
+logs/
+*.log
+*.log.gz
+log/
+
+# ---------- 本地敏感配置（放真实密码的本地覆盖文件） ----------
+application-local.yml
+application-local.yaml
+src/main/resources/application-local*.yml
+*.local.yml
+
+# ---------- 环境变量文件 ----------
+.env
+.env.local
+*.env.local
+
+# ---------- 系统文件 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- 临时文件 ----------
+*.tmp
+*.bak
+*.swp
+*~
+temp/
+tmp/
+
+# ---------- 压测产物 ----------
+*.jtl
+jmeter-report/
+report/
+jmeter/result/
+jmeter-html/
+
+# ---------- 前端依赖与构建产物 ----------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+.vite/
+
+# ---------- 第三方软件本体（体积大，可从官网重新下载） ----------
+*.zip
+*.tar.gz
+*.7z
+nginx/nginx-1.26.3/*
+!nginx/nginx-1.26.3/conf/
+nginx/nginx-1.26.3/conf/*
+!nginx/nginx-1.26.3/conf/nginx.conf
+
+# ---------- 本地凭证 / 会话文件（⚠️ 严禁提交） ----------
+jmeter/tokens.csv
+.lt-*.txt
+.lt-*.csv
+.env-backup/
+
+# ---------- IDE 运行配置 ----------
+.run/
+
+# ---------- AI 工具数据（含本地环境路径等信息，按需放开） ----------
+.workbuddy-ai/

@@ -1,0 +1,56 @@
+# =============================================================================
+# ConfigMap（配置映射）
+# =============================================================================
+# 作用：将配置数据（非敏感）从容器镜像中解耦出来
+# 优势：修改配置无需重新构建镜像，支持热更新（需配合应用框架）
+#
+# 对比 Secret：
+#   - ConfigMap：存储明文配置（日志级别、端口号）
+#   - Secret：存储敏感数据（密码、Token、证书），Base64 编码
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ticket-service-config      # ConfigMap 名称
+  namespace: smart-reserve         # 所属命名空间
+  labels:
+    app: ticket-service
+data:
+  # 键值对形式存储配置
+  application.yml: |
+    server:
+      port: 8081
+    spring:
+      application:
+        name: ticket-service
+      cloud:
+        nacos:
+          discovery:
+            server-addr: nacos.smart-reserve.svc.cluster.local:8848
+            namespace: dev
+          config:
+            server-addr: nacos.smart-reserve.svc.cluster.local:8848
+            namespace: dev
+            file-extension: yaml
+      datasource:
+        url: jdbc:mysql://mysql.smart-reserve.svc.cluster.local:3306/smart_reserve_ticket?useUnicode=true&characterEncoding=utf-8
+        username: root
+        password: ${MYSQL_ROOT_PASSWORD}  # 从 Secret 注入
+      redis:
+        host: redis.smart-reserve.svc.cluster.local
+        port: 6379
+    logging:
+      level:
+        root: info
+---
+# 共享配置（所有服务共用）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: common-shared-config
+  namespace: smart-reserve
+data:
+  common.properties: |
+    spring.jackson.date-format=yyyy-MM-dd HH:mm:ss
+    spring.jackson.time-zone=GMT+8
+    management.endpoints.web.exposure.include=health,info,metrics

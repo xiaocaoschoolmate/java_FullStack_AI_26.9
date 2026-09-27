@@ -1,0 +1,34 @@
+# =============================================================================
+# Data ID: sentinel-rules.yaml
+# Group: DEFAULT_GROUP
+# 用途：Sentinel 限流规则配置
+# =============================================================================
+# 为什么用 Nacos 管理 Sentinel 规则？
+#   Sentinel 默认规则存储在内存中，重启丢失。
+#   通过 DataSource 扩展对接 Nacos，实现规则持久化 + 动态推送。
+# =============================================================================
+
+spring:
+  cloud:
+    sentinel:
+      transport:
+        # Sentinel 控制台地址
+        dashboard: localhost:8858
+      datasource:
+        # ---------- 流控规则（Gateway 层） ----------
+        gateway-flow:
+          nacos:
+            server-addr: localhost:8848
+            namespace: dev
+            group-id: DEFAULT_GROUP
+            data-id: sentinel-gateway-flow-rules
+            rule-type: gw-flow
+
+        # ---------- 熔断规则（服务间调用） ----------
+        degrade:
+          nacos:
+            server-addr: localhost:8848
+            namespace: dev
+            group-id: DEFAULT_GROUP
+            data-id: sentinel-degrade-rules
+            rule-type: degrade

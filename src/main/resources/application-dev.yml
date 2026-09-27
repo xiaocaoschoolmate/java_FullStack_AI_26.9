@@ -1,0 +1,144 @@
+# =====================================================================================
+#  dev 环境配置（本地开发）
+# =====================================================================================
+#  知识点：
+#    1. profile 文件的配置会「覆盖」主 application.yml 中的同名配置，而不是合并所有层级。
+#       对象类型（如 spring.datasource）是「同名字段覆盖」，列表类型是「整体替换」。
+#    2. 本地开发追求「零配置启动」：所有连接信息都给默认值，且默认值与
+#       docker-compose.yml 保持一致，执行 docker compose up -d 后即可直接启动。
+#    3. 敏感值仍写成 ${ENV:default}，方便临时用环境变量覆盖（如连测试库）。
+# =====================================================================================
+
+spring:
+  # ---------- MySQL 数据源 ----------
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 知识点（URL 参数逐个说明）：
+    #   useUnicode/characterEncoding : 中文不乱码
+    #   serverTimezone               : MySQL 8 时区，与 JVM 的 GMT+8 对齐
+    #   useSSL=false                 : 本地不开 SSL，省掉握手开销
+    #   allowPublicKeyRetrieval=true : MySQL 8 默认 caching_sha2_password 认证，本地需要
+    #   rewriteBatchedStatements=true: 批量 INSERT 真正合并成多值 SQL，性能提升数倍（压测关键项）
+    #   useServerPrepStmts=true      : 开启服务端预编译，配合 cachePrepStmts 提升重复 SQL 性能
+    #   allowMultiQueries=true       : 允许一次执行多条 SQL（仅开发期方便，生产建议关闭）
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:smart_reserve}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&useServerPrepStmts=true&cachePrepStmts=true&allowMultiQueries=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:123456}
+    # ---------- HikariCP 连接池 ----------
+    # 知识点：maximum-pool-size 不是越大越好。
+    #   连接数 ≈ CPU核数 × 2 + 有效磁盘数。盲目调到 200 反而因上下文切换导致吞吐下降。
+    hikari:
+      pool-name: SmartReserveHikariPool
+      # ⚠️ 压测调优（2026-09-17）：原值 minimum-idle=10 / maximum-pool-size=50。
+      #    1000 并发压测时每个抢票请求要 2~3 次 DB 往返（查场次、查票种、写订单+Outbox），
+      #    50 个连接被打满后其余线程只能排队等连接，直接推高单请求耗时。
+      #    调整为 20 / 100：仍留有余量（MySQL max_connections=151），
+      #    且与 application-prod.yml 的 ${DB_POOL_SIZE:100} 对齐，避免「dev 与 prod 配置漂移」。
+      minimum-idle: 20
+      maximum-pool-size: 100
+      connection-timeout: 30000        # 获取连接超时（ms），超时抛 SQLException
+      idle-timeout: 600000             # 空闲连接回收时间（10 分钟）
+      max-lifetime: 1800000            # 连接最大存活（30 分钟），必须小于 MySQL wait_timeout
+      connection-test-query: SELECT 1
+      # 泄露检测：连接被借出超过该时间未归还则打印堆栈，排查"忘记关闭连接"
+      leak-detection-threshold: 60000
+
+  # ---------- Redis ----------
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DB:0}
+      timeout: 3000ms                  # 命令超时（⚠️ 抢票接口必须快速失败，不能设太长）
+      connect-timeout: 3000ms
+      # 知识点：Lettuce 连接池需要 commons-pool2 依赖，否则以下配置被静默忽略
+      lettuce:
+        pool:
+          # ⚠️ 压测调优（2026-09-17）：原值 max-active=200，池耗尽后线程要等最多 2s。
+          #    单个抢票请求要 3 次 Redis 往返（限流 Lua + 限购 Lua + 库存 Lua），
+          #    1000 并发 × 3 = 3000 次借还连接，200 个连接明显不够，
+          #    请求时间大量消耗在「等连接」而不是「执行命令」上（实测服务端自报耗时 4.2s，
+          #    而 redis-benchmark 显示同一台 Redis 的 Lua 吞吐有 17.6k ops/s —— 说明瓶颈不在 Redis 本身）。
+          #    调整为 500：与 applicaion-prod.yml 一致；max-wait 收敛到 1000ms 让故障更快暴露。
+          max-active: 500    # 最大连接数
+          max-idle: 100
+          min-idle: 20
+          max-wait: 1000ms   # 池耗尽时等待时间，超时抛异常（快速失败）
+        shutdown-timeout: 200ms
+
+  # ---------- RabbitMQ ----------
+  rabbitmq:
+    host: ${MQ_HOST:localhost}
+    port: ${MQ_PORT:5672}
+    username: ${MQ_USERNAME:admin}
+    password: ${MQ_PASSWORD:admin123456}
+    virtual-host: ${MQ_VHOST:/smart-reserve}
+    # 知识点：虚拟主机(vhost) 是 RabbitMQ 的「逻辑隔离单元」，
+    #   不同 vhost 之间交换机/队列完全隔离，多环境共用一个实例时必用。
+    connection-timeout: 10000
+    # ---------- 生产者可靠性（高并发下防丢消息的三件套） ----------
+    # confirm：消息到达交换机后回调，type=correlated 可携带业务数据
+    publisher-confirm-type: correlated
+    # return：消息到达交换机但路由不到队列时回调（路由失败兜底）
+    publisher-returns: true
+    template:
+      mandatory: true          # 必须配合 publisher-returns 使用，否则路由失败静默丢弃
+      retry:
+        enabled: true
+        initial-interval: 1000ms
+        max-attempts: 3
+    # ---------- 消费者可靠性 ----------
+    listener:
+      simple:
+        # 知识点：acknowledge-mode=manual 表示「手动 ack」。
+        #   自动 ack（auto）在业务抛异常时消息已从队列删除 → 消息丢失，绝不能用于资金/库存场景。
+        acknowledge-mode: manual
+        prefetch: 10           # 每个消费者预取消息数，控制消费者内存与公平性
+        concurrency: 5         # 初始并发消费者数
+        max-concurrency: 20    # 最大并发消费者数（流量高峰自动扩容）
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2.0
+          max-interval: 30000ms
+        # 重试耗尽后不丢弃、不重回队列（重回队列会造成死循环），直接交给 DLX
+        default-requeue-rejected: false
+
+# ---------- 日志级别（dev 同样保持 INFO 及以上） ----------
+logging:
+  level:
+    root: info
+    com.smartreserve: info
+    # ⚠️ 这里原来是 debug，与 logback 的 com.smartreserve=DEBUG 叠加造成全量 SQL 刷屏。
+    #    MyBatis 的 SQL 日志是 DEBUG 级，定在 info 就不会输出；
+    #    临时排查 SQL 时改成 debug 即可（用完改回来，别长期开着）。
+    com.smartreserve.mapper: info
+    # 第二道阀：Outbox 投递线程 @Scheduled(fixedDelay=1s) 每秒都查一次待投递消息，
+    # 即使有人临时把上面的 mapper 开成 debug，也不该让这条轮询把日志刷满。
+    com.smartreserve.mapper.OutboxMessageMapper: warn
+    # Spring AMQP 连接与投递日志
+    org.springframework.amqp: info
+    # Redisson 日志较多，开发期压到 warn
+    org.redisson: warn
+
+# ---------- 监控端点（开发环境覆盖） ----------
+management:
+  health:
+    # ⚠️ RabbitMQ 未启动时，RabbitHealthIndicator 会让 /actuator/health 返回 DOWN，
+    #    误导「服务不健康」的判断。这里与 MQ 开关联动：
+    #    关闭 MQ 时同时关闭该健康检查，让健康状态真实反映「核心依赖（MySQL/Redis）」。
+    rabbit:
+      enabled: ${MQ_ENABLED:false}
+
+# ---------- 业务配置（开发环境覆盖） ----------
+biz:
+  mq:
+    # ⚠️ 本地未安装 RabbitMQ 时保持 false，避免消费者疯狂重连刷爆日志。
+    #    装好 RabbitMQ 后（docker compose up -d rabbitmq），
+    #    把这里改成 true，或启动时加环境变量 MQ_ENABLED=true
+    #
+    #    ⚠️ 注意：关闭后「抢票 → 异步出票」链路不可用
+    #    （订单会停在 0 CREATED 状态），只适合做接口联调与前端开发。
+    enabled: ${MQ_ENABLED:false}

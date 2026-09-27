@@ -1,0 +1,191 @@
+# =============================================================================
+# Deployment（部署）
+# =============================================================================
+# 作用：声明式管理 Pod 的期望状态（副本数、镜像、更新策略）
+#
+# 核心功能：
+#   1. 副本管理：维持指定数量的 Pod 运行
+#   2. 滚动更新：平滑升级（零停机）
+#   3. 回滚：升级失败自动回退到上一个版本
+#   4. 自愈：Pod 故障自动重建
+#
+# 类比：Deployment = 人力资源经理，Pod = 员工
+#       经理负责确保有 N 个员工在岗，员工离职立即招聘新人
+# =============================================================================
+apiVersion: apps/v1              # API 版本（apps/v1 是 Deployment 的稳定版）
+kind: Deployment
+metadata:
+  name: ticket-service            # Deployment 名称
+  namespace: smart-reserve        # 所属命名空间
+  labels:
+    app: ticket-service           # 标签（用于 Selector 选择）
+    version: v1.0.0
+spec:
+  # ---------- 副本数 ----------
+  replicas: 3                     # 期望运行的 Pod 数量
+                                  # 生产环境建议 >= 3（避免单点故障）
+
+  # ---------- 选择器 ----------
+  selector:
+    matchLabels:
+      app: ticket-service         # 选择带有 app=ticket-service 标签的 Pod
+                                  # Deployment 只管理匹配此标签的 Pod
+
+  # ---------- 滚动更新策略 ----------
+  strategy:
+    type: RollingUpdate           # 更新策略：RollingUpdate（滚动）/ Recreate（重建）
+    rollingUpdate:
+      maxSurge: 25%               # 升级时最多多出 25% 的 Pod（3 * 25% = 1，最多 4 个）
+      maxUnavailable: 0           # 升级时最少可用 Pod 数（0 表示不允许不可用）
+                                  # 结论：先启动 1 个新 Pod，再停止 1 个旧 Pod（平滑升级）
+
+  # ---------- Pod 模板 ----------
+  template:
+    metadata:
+      labels:
+        app: ticket-service       # Pod 标签（必须与 selector.matchLabels 一致）
+        version: v1.0.0
+    spec:
+      # ---------- 容器配置 ----------
+      containers:
+        - name: ticket-service    # 容器名称（一个 Pod 可含多个容器）
+          image: smart-reserve/ticket-service:1.0.0
+                                  # 镜像地址（格式：仓库/镜像名:标签）
+          imagePullPolicy: IfNotPresent
+                                  # 镜像拉取策略：
+                                  #   Always：每次启动都拉取（适合 latest 标签）
+                                  #   IfNotPresent：本地不存在才拉取（推荐，节省带宽）
+                                  #   Never：只使用本地镜像（开发调试）
+
+          # ---------- 端口 ----------
+          ports:
+            - name: http
+              containerPort: 8081 # 容器暴露的端口（必须与应用程序监听端口一致）
+              protocol: TCP
+
+          # ---------- 环境变量 ----------
+          env:
+            # 方式1：直接定义
+            - name: SERVER_PORT
+              value: "8081"
+            - name: JAVA_OPTS
+              value: "-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"
+
+            # 方式2：从 ConfigMap 读取
+            - name: SPRING_APPLICATION_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: ticket-service-config
+                  key: spring.application.name
+
+            # 方式3：从 Secret 读取（敏感数据）
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: mysql-root-password
+
+          # ---------- 资源限制 ----------
+          resources:
+            requests:               # 请求资源（K8s 调度时参考）
+              cpu: "250m"           # 250 millicores = 0.25 核
+              memory: "256Mi"       # 256 MB
+            limits:                 # 资源上限（容器不能超过）
+              cpu: "1000m"          # 1 核
+              memory: "512Mi"       # 512 MB
+                                  # 超过内存限制 → OOMKilled（容器被强制终止）
+
+          # ---------- 健康检查 ----------
+          # LivenessProbe：判断容器是否存活（失败则重启容器）
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8081
+            initialDelaySeconds: 60   # 首次检查延迟（应用启动需要时间）
+            periodSeconds: 10         # 检查间隔
+            timeoutSeconds: 5         # 超时时间
+            failureThreshold: 3       # 失败 3 次才判定不健康
+
+          # ReadinessProbe：判断容器是否就绪（失败则从 Service 摘除流量）
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8081
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # ---------- 挂载配置 ----------
+          volumeMounts:
+            - name: config-volume
+              mountPath: /app/config  # 容器内挂载路径
+              readOnly: true          # 只读（防止应用误改配置）
+
+      # ---------- 卷定义 ----------
+      volumes:
+        - name: config-volume
+          configMap:
+            name: ticket-service-config
+            items:
+              - key: application.yml
+                path: application.yml
+
+      # ---------- 安全上下文 ----------
+      securityContext:
+        runAsNonRoot: true          # 禁止以 root 用户运行
+        runAsUser: 1000             # 指定用户 ID
+        fsGroup: 1000               # 文件系统组 ID
+
+---
+# 订单服务 Deployment（示例，配置类似）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: smart-reserve
+  labels:
+    app: order-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: order-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      containers:
+        - name: order-service
+          image: smart-reserve/order-service:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8082
+          env:
+            - name: SERVER_PORT
+              value: "8082"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8082
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8082
+            initialDelaySeconds: 30
+            periodSeconds: 5

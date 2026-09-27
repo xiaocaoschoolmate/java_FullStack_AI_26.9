@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+=====================================================================================
+  日志配置（logback-spring.xml）
+=====================================================================================
+  知识点：
+    1. 文件名必须是 logback-spring.xml（而不是 logback.xml）：
+       logback.xml 加载时机早于 Spring 环境准备完成，无法使用 <springProfile> 标签，
+       也无法读取 application.yml 里的属性。logback-spring.xml 由 Spring Boot 接管，两者都可以。
+
+    2. ⚠️【必须引入 Spring Boot 的 defaults.xml】—— 这是最容易踩的坑：
+       `%clr`（彩色输出）与 `%wEx`（扩展异常堆栈）是 Spring Boot 提供的
+       「自定义转换符」，不是 logback 原生的。它们由
+       org/springframework/boot/logging/logback/defaults.xml 通过
+       <conversionRule> 注册。
+       若使用自定义的 logback-spring.xml 而不 include 这个文件，
+       启动时会直接失败：
+         "There is no conversion class registered for composite conversion word [clr]"
+
+    3. 不要设置 <configuration scan="true">：
+       scan 会让 logback 在文件变更后自行重新解析配置，
+       这个「自行解析」过程会绕过 Spring Boot 的 JoranConfigurator，
+       导致 Spring 相关的能力（profile、属性注入）失效。
+       开发期需要热更新日志配置时，重启应用即可。
+
+    4. 使用 <springProperty> 读取 application.yml 中的配置，实现「日志配置也走 profile」。
+
+    5. 高并发下同步写日志会成为瓶颈（磁盘 IO 阻塞业务线程），
+       所以这里用 AsyncAppender 把日志写入放到独立线程的阻塞队列中。
+       ⚠️ 代价：队列满或进程崩溃时可能丢日志，因此队列长度与丢弃策略要显式配置。
+
+    6. MDC（Mapped Diagnostic Context）用于把 traceId 打进每条日志，
+       这是排查「一次请求跨多个线程/服务」问题的关键手段。
+=====================================================================================
+-->
+<configuration>
+
+    <!-- ========== 引入 Spring Boot 日志默认配置（注册 %clr / %wEx 等转换符） ========== -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- ========== 读取 Spring 配置 ========== -->
+    <springProperty scope="context" name="APP_NAME" source="spring.application.name" defaultValue="smart-reserve"/>
+    <springProperty scope="context" name="LOG_PATH" source="logging.file.path" defaultValue="./logs"/>
+
+    <!-- ========== 日志格式 ========== -->
+    <!-- %X{traceId} 从 MDC 取链路追踪 ID，为空时输出 "-" -->
+    <property name="CONSOLE_PATTERN"
+              value="%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(%5p) %clr([%15.15t]){faint} %clr([%X{traceId:--}]){magenta} %clr(%-40.40logger{39}){cyan} %clr(:){faint} %m%n%wEx"/>
+    <property name="FILE_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} %5p [%15.15t] [%X{traceId:--}] %-40.40logger{39} : %m%n%wEx"/>
+
+    <!-- ========== 控制台输出 ========== -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ========== 全量日志文件（按天 + 按大小滚动） ========== -->
+    <appender name="FILE_ALL" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_PATH}/${APP_NAME}.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <!-- 归档文件名：按天分目录 + 序号 -->
+            <fileNamePattern>${LOG_PATH}/history/${APP_NAME}-%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>15</maxHistory>       <!-- 保留 15 天 -->
+            <totalSizeCap>5GB</totalSizeCap>  <!-- 总量上限，超出后删最旧归档 -->
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${FILE_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ========== 错误日志单独落盘（便于告警接入与快速定位） ========== -->
+    <appender name="FILE_ERROR" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_PATH}/${APP_NAME}-error.log</file>
+        <!-- 知识点：LevelFilter + onMatch=ACCEPT / onMismatch=DENY 实现「只收 ERROR」 -->
+        <filter class="ch.qos.logback.classic.filter.LevelFilter">
+            <level>ERROR</level>
+            <onMatch>ACCEPT</onMatch>
+            <onMismatch>DENY</onMismatch>
+        </filter>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_PATH}/history/${APP_NAME}-error-%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <maxFileSize>50MB</maxFileSize>
+            <maxHistory>30</maxHistory>
+            <totalSizeCap>2GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${FILE_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ========== 异步包装器（性能关键） ========== -->
+    <!--
+        知识点：
+          queueSize=8192  —— 队列容量。队列满时按 discardingThreshold 决定行为
+          discardingThreshold=0 —— 0 表示「队列满时也不丢弃 TRACE/DEBUG/INFO」，
+                                   即宁可阻塞业务线程也不丢日志（资金/库存场景应选此值）
+          neverBlock=false —— 队列满时阻塞而非直接丢弃
+        权衡：这里是「不丢日志」优先；若追求极致吞吐可设为 neverBlock=true + discardingThreshold=20
+    -->
+    <appender name="ASYNC_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <appender-ref ref="FILE_ALL"/>
+        <queueSize>8192</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>false</neverBlock>
+        <includeCallerData>false</includeCallerData>
+    </appender>
+
+    <appender name="ASYNC_ERROR" class="ch.qos.logback.classic.AsyncAppender">
+        <appender-ref ref="FILE_ERROR"/>
+        <queueSize>2048</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>false</neverBlock>
+    </appender>
+
+    <!-- ========== 第三方框架降噪 ========== -->
+    <!-- 这些框架在 debug 级别会输出海量日志，直接压到 warn -->
+    <logger name="org.springframework" level="INFO"/>
+    <logger name="org.apache.ibatis" level="INFO"/>
+    <logger name="com.zaxxer.hikari" level="INFO"/>
+    <logger name="org.redisson" level="WARN"/>
+    <logger name="io.lettuce" level="WARN"/>
+    <logger name="org.springframework.amqp" level="INFO"/>
+
+    <!-- ========== profile 差异化配置 ========== -->
+    <!--
+        开发环境：控制台 + 异步文件。
+        ⚠️ 修复记录（2026-09-17）：原 dev 分支的 root 只挂了 CONSOLE，
+        ASYNC_FILE / ASYNC_ERROR 定义了却从未被引用 —— logback 启动时就会警告
+        "Appender named [ASYNC_FILE] not referenced"，
+        后果是 logs/*.log 永远是 0 字节：白天在控制台看到的问题，
+        隔天想翻日志排查时什么都没有。
+        排查线上/历史问题必须靠文件，控制台滚动缓冲留不住多少行，所以 dev 也要落盘。
+        级别策略：一律 INFO 及以上（DEBUG 只在真正需要时手动临时打开）。
+    -->
+    <springProfile name="dev">
+        <logger name="com.smartreserve" level="INFO"/>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="ASYNC_FILE"/>
+            <appender-ref ref="ASYNC_ERROR"/>
+        </root>
+    </springProfile>
+
+    <!-- 生产环境：控制台 + 异步文件 + 错误单独落盘，业务包只打 INFO -->
+    <springProfile name="prod">
+        <logger name="com.smartreserve" level="INFO"/>
+        <!--
+            抢票核心链路原先单独开 DEBUG（压测期排查用），现统一为 INFO：
+            日志级别策略统一后，需要临时看细节时再改这一行，而不是长期开着。
+        -->
+        <logger name="com.smartreserve.service.impl.ReservationOrderServiceImpl" level="INFO"/>
+        <root level="WARN">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="ASYNC_FILE"/>
+            <appender-ref ref="ASYNC_ERROR"/>
+        </root>
+    </springProfile>
+
+    <!-- 未指定 profile 时的兜底（如单元测试） -->
+    <springProfile name="!dev &amp; !prod">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+</configuration>

@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: gateway-service
+
+  cloud:
+    nacos:
+      discovery:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+        metadata:
+          version: v1.0.0
+          region: beijing
+
+      config:
+        server-addr: localhost:8848
+        namespace: dev
+        group: DEFAULT_GROUP
+        file-extension: yaml
+        shared-configs:
+          - data-id: common-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          - data-id: redis-shared.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+        extension-configs:
+          - data-id: gateway-service.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          # 路由配置单独管理（经常变动）
+          - data-id: gateway-routes.yaml
+            group: DEFAULT_GROUP
+            refresh: true
+          # Sentinel 限流规则（动态调整）
+          - data-id: sentinel-rules.yaml
+            group: DEFAULT_GROUP
+            refresh: true

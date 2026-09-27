@@ -1,0 +1,44 @@
+{
+  "label": "baseline-after",
+  "collectedAt": "2026-09-17 16:32:52",
+  "redis": {
+    "ops_per_sec": "1016",
+    "total_commands": "11962",
+    "keyspace_hits": "1960",
+    "keyspace_misses": "305",
+    "connected_clients": "19",
+    "used_memory_human": "1.12M",
+    "evicted_keys": "0",
+    "rejected_connections": "0",
+    "slowlog_len": "0"
+  },
+  "mysql": {
+    "Aborted_connects": "0",
+    "Com_insert": "1706",
+    "Com_select": "19099",
+    "Com_update": "1365",
+    "Innodb_row_lock_time_avg": "300",
+    "Innodb_row_lock_waits": "28",
+    "Innodb_rows_inserted": "1478",
+    "Innodb_rows_read": "4533",
+    "Innodb_rows_updated": "1630",
+    "Max_used_connections": "51",
+    "Queries": "31139",
+    "Questions": "28995",
+    "Slow_queries": "0",
+    "Threads_connected": "51",
+    "Threads_running": "2"
+  },
+  "app": {
+    "hikari_active": 0.0,
+    "hikari_pending": 0.0,
+    "hikari_idle": 50.0,
+    "hikari_max": 50.0,
+    "hikari_acquire": 3119.6684519,
+    "tomcat_busy": null,
+    "tomcat_current": null,
+    "jvm_threads_live": 131.0,
+    "gc_pause_count": 17.188000000000002,
+    "process_cpu": 0.0164910114723984
+  }
+}

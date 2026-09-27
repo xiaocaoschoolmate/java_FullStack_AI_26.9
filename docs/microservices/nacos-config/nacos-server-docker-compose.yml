@@ -1,0 +1,65 @@
+# =============================================================================
+# Nacos 注册中心 + 配置中心（单机模式，开发环境）
+# =============================================================================
+# 知识点：
+#   - Nacos 2.x 新增了 gRPC 端口（9848/9849），必须暴露，否则服务注册失败
+#   - MODE=standalone 表示单机模式，生产环境需改为 cluster 模式
+#   - SPRING_DATASOURCE_PLATFORM=mysql 表示使用外置 MySQL 持久化配置数据
+# =============================================================================
+version: "3.8"
+
+services:
+  nacos:
+    image: nacos/nacos-server:v2.3.2
+    container_name: nacos-standalone
+    environment:
+      # 单机模式（开发环境）
+      - MODE=standalone
+      # 开启权限认证（防止未授权访问配置中心）
+      - NACOS_AUTH_ENABLE=true
+      # 配置中心数据持久化到 MySQL（默认用内嵌 Derby，重启丢失）
+      - SPRING_DATASOURCE_PLATFORM=mysql
+      - MYSQL_SERVICE_HOST=mysql
+      - MYSQL_SERVICE_DB_NAME=nacos
+      - MYSQL_SERVICE_PORT=3306
+      - MYSQL_SERVICE_USER=nacos
+      - MYSQL_SERVICE_PASSWORD=nacos
+      # JVM 参数（根据机器内存调整）
+      - JVM_XMS=512m
+      - JVM_XMX=512m
+    ports:
+      # HTTP 控制台端口（浏览器访问 http://localhost:8848/nacos）
+      - "8848:8848"
+      # gRPC 客户端请求端口（Nacos 2.x 新增，服务注册必须用）
+      - "9848:9848"
+      # gRPC 服务端请求端口（Nacos 2.x 新增，服务端间通信）
+      - "9849:9849"
+    volumes:
+      # 日志持久化
+      - ./nacos/logs:/home/nacos/logs
+    depends_on:
+      - mysql
+    networks:
+      - microservice-network
+
+  mysql:
+    image: mysql:8.0.34
+    container_name: nacos-mysql
+    environment:
+      - MYSQL_ROOT_PASSWORD=root
+      - MYSQL_DATABASE=nacos
+      - MYSQL_USER=nacos
+      - MYSQL_PASSWORD=nacos
+    ports:
+      - "3307:3306"
+    volumes:
+      # Nacos 初始化 SQL（官方提供）
+      - ./nacos/init-sql:/docker-entrypoint-initdb.d
+      # 数据持久化
+      - ./nacos/mysql-data:/var/lib/mysql
+    networks:
+      - microservice-network
+
+networks:
+  microservice-network:
+    driver: bridge

@@ -1,0 +1,40 @@
+# =============================================================================
+# Data ID: ticket-service.yaml
+# Group: DEFAULT_GROUP
+# 用途：票务服务专属配置
+# =============================================================================
+
+server:
+  port: 8081
+
+# ---------- 数据源（票务库） ----------
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/smart_reserve_ticket?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai
+    username: root
+    password: 123456
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+
+# ---------- 票务业务配置 ----------
+biz:
+  ticket:
+    # 库存预占超时时间（分钟）
+    preoccupy-timeout-minutes: 15
+    # 缓存预热时间（开场前多久开始预热）
+    stock-preheat-ahead-minutes: 30
+    # 缓存过期时间（分钟）
+    cache-ttl-minutes: 10
+
+# ---------- 多级缓存配置 ----------
+cache:
+  # 本地缓存（Caffeine）
+  local:
+    maximum-size: 10000
+    expire-after-write: 5m
+  # 远程缓存（Redis）
+  remote:
+    expire: 10m

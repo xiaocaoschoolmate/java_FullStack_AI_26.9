@@ -1,0 +1,23 @@
+# =============================================================================
+# Data ID: mq-shared.yaml
+# Group: DEFAULT_GROUP
+# 用途：订单服务、票务服务共享的消息队列配置
+# =============================================================================
+
+spring:
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+    virtual-host: /
+    # 生产者确认
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    # 消费者配置
+    listener:
+      simple:
+        acknowledge-mode: manual
+        concurrency: 5
+        max-concurrency: 20
+        prefetch: 50

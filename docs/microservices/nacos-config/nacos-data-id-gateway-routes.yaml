@@ -1,0 +1,61 @@
+# =============================================================================
+# Data ID: gateway-routes.yaml
+# Group: DEFAULT_GROUP
+# 用途：网关动态路由配置
+# =============================================================================
+# 为什么路由单独管理？
+#   路由规则经常变动（新增服务、灰度发布、URL 调整），
+#   放到 Nacos 后修改无需重启网关，实时生效。
+# =============================================================================
+
+spring:
+  cloud:
+    gateway:
+      routes:
+        # ---------- 票务服务路由 ----------
+        - id: ticket-service-route
+          uri: lb://ticket-service
+          predicates:
+            - Path=/api/sessions/**
+            - Path=/api/tickets/**
+          filters:
+            # 剥离前缀（转发时去掉 /api）
+            - StripPrefix=1
+            # 请求重试（网络抖动时自动重试）
+            - name: Retry
+              args:
+                retries: 3
+                statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE
+
+        # ---------- 订单服务路由 ----------
+        - id: order-service-route
+          uri: lb://order-service
+          predicates:
+            - Path=/api/orders/**
+            - Path=/api/waitlist/**
+          filters:
+            - StripPrefix=1
+
+        # ---------- 客服服务路由 ----------
+        - id: customer-service-route
+          uri: lb://customer-service
+          predicates:
+            - Path=/api/ai/**
+            - Path=/api/documents/**
+          filters:
+            - StripPrefix=1
+
+        # ---------- 认证服务路由（合并到网关） ----------
+        - id: auth-route
+          uri: lb://gateway-service
+          predicates:
+            - Path=/api/auth/**
+          filters:
+            - StripPrefix=1
+
+      # ---------- 全局默认过滤器 ----------
+      default-filters:
+        # 添加请求ID（链路追踪）
+        - AddRequestHeader=X-Request-Id, ${UUID}
+        # 响应头添加服务名
+        - AddResponseHeader=X-Gateway-Service, smart-reserve-gateway

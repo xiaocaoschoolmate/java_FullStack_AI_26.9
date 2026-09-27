@@ -1,0 +1,91 @@
+# =============================================================================
+# HPA（Horizontal Pod Autoscaler）
+# =============================================================================
+# 作用：根据 CPU/内存/自定义指标自动扩缩容 Pod 数量
+#
+# 工作原理：
+#   1. Metrics Server 采集 Pod 资源使用率
+#   2. HPA Controller 计算期望副本数
+#   3. 调用 Deployment 调整 replicas
+#
+# 类比：HPA = 智能空调，温度高了自动开大，温度低了自动关小
+# =============================================================================
+apiVersion: autoscaling/v2       # v2 支持多指标（CPU + 内存 + 自定义）
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ticket-service-hpa
+  namespace: smart-reserve
+spec:
+  # ---------- 关联的 Deployment ----------
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ticket-service          # 要自动扩缩容的 Deployment
+
+  # ---------- 副本数范围 ----------
+  minReplicas: 3                  # 最少 3 个 Pod（保证高可用）
+  maxReplicas: 20                 # 最多 20 个 Pod（防止无限扩容）
+
+  # ---------- 指标阈值 ----------
+  metrics:
+    # 指标1：CPU 使用率
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70   # CPU 平均使用率 > 70% 时扩容
+
+    # 指标2：内存使用率
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80   # 内存平均使用率 > 80% 时扩容
+
+  # ---------- 扩缩容行为 ----------
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60    # 扩容前等待 60 秒（防止抖动）
+      policies:
+        - type: Percent
+          value: 100                      # 每次最多扩容 100%（3 → 6）
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300   # 缩容前等待 300 秒（更保守）
+      policies:
+        - type: Percent
+          value: 50                       # 每次最多缩容 50%（6 → 3）
+          periodSeconds: 120
+
+---
+# 客服服务 HPA（AI 问答负载波动大，需要更敏感的扩缩容）
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: customer-service-hpa
+  namespace: smart-reserve
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: customer-service
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60   # AI 服务更敏感，60% 就扩容
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30   # 快速扩容（应对突发咨询）
+      policies:
+        - type: Pods
+          value: 4                      # 每次最多加 4 个 Pod
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600  # 缓慢缩容（LLM 连接保持时间长）
