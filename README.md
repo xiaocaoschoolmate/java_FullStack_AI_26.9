@@ -37,14 +37,13 @@
 
 | 项                 | 路径 / 状态                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------ |
-| JDK 21            | `E:\Java\jdk\jdk-21.0.2`（已设为**用户级** `JAVA_HOME`，覆盖 Machine 级的 jdk-25）                                  |
-| Maven 3.9.4       | `E:\Maven\apache-maven-3.9.4-bin\apache-maven-3.9.4`（已设 `MAVEN_HOME` / `M2_HOME` 并加入 `PATH`）           |
-| Maven 本地仓库        | `E:\Maven\apache-maven-3.9.4-bin\apache-maven-3.9.4\mvn_repo`（已配置阿里云镜像）                                |
-| **MySQL 8.0.34**  | ✅ **已安装并运行中**：`E:\MySQL\mysql\mysql-8.0.34-winx64\mysql-8.0.34-winx64\bin\mysql.exe`，`root` / `123456` |
-| **Redis 3.2.100** | ✅ **已安装**：`E:\Redis\Redis-x64-3.2.100\redis-server.exe`（⚠️ 版本较老，见下方限制）                                 |
+| JDK 21            |（已设为**用户级** `JAVA_HOME`，覆盖 Machine 级的 jdk-25）                                  |
+| Maven 3.9.4       |（已设 `MAVEN_HOME` / `M2_HOME` 并加入 `PATH`）           |
+| Maven 本地仓库        | （已配置阿里云镜像）                                |
+| **MySQL 8.0.34**  | ✅ **已安装并运行中**： |
+| **Redis 3.2.100** | ✅ **已安装**：（⚠️ 版本较老）                                 |
 | RabbitMQ          | ❌ 未安装（可通过 Docker 启动）                                                                                   |
-| Docker Desktop    | ❌ 未安装。安装包已下载至 `E:\Docker\installer\DockerDesktopInstaller.exe`（599 MB，数字签名 Valid）                      |
-| 一键安装脚本            | `E:\Docker\install-docker-as-admin.bat`（**需以管理员身份运行**）                                                 |
+| Docker Desktop    | ❌ 未安装。                     |
 
 > ⚠️ **环境变量设置后需重启终端（或重启 IDE）才生效**。  
 > 验证：新开终端执行 `java -version` 应显示 `21.0.2`，`mvn -v` 应正常输出。
@@ -106,13 +105,11 @@ MySQL 容器首次启动时会**自动执行** `sql/` 目录下的脚本（建�
 
 | 服务                   | 地址                       | 账号                                             |
 | -------------------- | ------------------------ | ---------------------------------------------- |
-| MySQL                | `localhost:3306`         | `root` / `123456`，库名 `smart_reserve`           |
+| MySQL                | `localhost:3306`         |库名 `smart_reserve`           |
 | Redis                | `localhost:6379`         | 无密码                                            |
 | RedisInsight（可视化管理台） | <http://localhost:8001>  | —                                              |
 | RabbitMQ 管理台         | <http://localhost:15672> | `admin` / `admin123456`，vhost `/smart-reserve` |
 
-> ⚠️ **MySQL 密码说明**：本项目使用 `123456`（本地学习项目）。  
-> 生产环境必须改为强密码，并通过 `DB_PASSWORD` 环境变量注入（见 `application-prod.yml`）。
 
 ### 步骤 3：启动应用
 
