@@ -302,6 +302,14 @@ public class SessionSaleTask {
                 log.info("[场次结束] sessionId={}, sessionNo={}", session.getId(), session.getSessionNo());
                 // ⚠️ 不主动删除库存 Key —— 让它自然过期即可。
                 //    因为可能有已支付但未核销的订单，提前删除 Key 会影响退款时的库存回补
+            } else {
+                // ⚠️ CAS 未命中也必须留下痕迹，否则就是「静默失败」。
+                //    本次踩过的坑：CAS 旧值取自 selectSessionsToFinish 返回的实体，
+                //    而该查询曾漏查 status → 旧值恒为 null → 生成的 SQL 是 WHERE status = NULL
+                //    → MySQL 中恒不成立 → 影响行数恒为 0，且失败分支原本不打日志，
+                //    导致「结束场次」功能从上线起就没生效过，却没有任何信号。
+                log.warn("[场次结束] CAS 未命中，可能已被其他实例处理: sessionId={}, sessionNo={}, 期望旧状态={}",
+                        session.getId(), session.getSessionNo(), session.getStatus());
             }
         }
     }

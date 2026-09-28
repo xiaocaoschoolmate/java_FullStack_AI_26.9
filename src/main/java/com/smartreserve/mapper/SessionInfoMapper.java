@@ -77,11 +77,25 @@ public interface SessionInfoMapper extends BaseMapper<SessionInfo> {
     /**
      * <b>扫描已结束的场次</b> —— 结束态维护任务使用。
      *
+     * <p>⚠️ <b>必须查出 {@code status} 字段，不能省。</b>
+     * 调用方 {@code SessionSaleTask.finishExpiredSessions()} 拿
+     * {@code session.getStatus()} 作为 CAS 更新的「旧值」。
+     * 若本查询漏查 status，实体里的该字段为 null，生成的 SQL 会变成
+     * {@code UPDATE ... WHERE status = NULL} —— 而 MySQL 中 {@code = NULL}
+     * 恒为 false（NULL 比较结果是 UNKNOWN，要判空必须用 {@code IS NULL}），
+     * 于是影响行数恒为 0，场次永远无法置为「已结束」，
+     * 且因为调用方写的是 {@code if (rows > 0) log(...)}，失败路径连日志都没有
+     * —— 典型的「静默失败」。</p>
+     *
+     * <p>注：{@code WHERE} 条件允许 status 取 20/30/40 三种值，
+     * 因此调用方<b>不能</b>用某个固定常量替代 {@code session.getStatus()}，
+     * 必须依赖本查询把 status 带出来。</p>
+     *
      * @param now 当前时间
      * @return 应置为「已结束」的场次列表
      */
     @Select("""
-            SELECT id, session_no
+            SELECT id, session_no, status
             FROM t_session
             WHERE status IN (20, 30, 40)
               AND end_time < #{now}
