@@ -10,6 +10,7 @@ import com.smartreserve.common.enums.CancelReason;
 import com.smartreserve.common.enums.OrderStatus;
 import com.smartreserve.common.enums.PayStatus;
 import com.smartreserve.common.enums.SessionStatus;
+import com.smartreserve.common.enums.StockChangeType;
 import com.smartreserve.common.exception.BizException;
 import com.smartreserve.common.result.PageResult;
 import com.smartreserve.common.result.ResultCode;
@@ -21,11 +22,13 @@ import com.smartreserve.entity.OutboxMessage;
 import com.smartreserve.entity.PaymentRecord;
 import com.smartreserve.entity.ReservationOrder;
 import com.smartreserve.entity.SessionInfo;
+import com.smartreserve.entity.StockFlow;
 import com.smartreserve.entity.TicketType;
 import com.smartreserve.mapper.OrderTicketMapper;
 import com.smartreserve.mapper.OutboxMessageMapper;
 import com.smartreserve.mapper.PaymentRecordMapper;
 import com.smartreserve.mapper.ReservationOrderMapper;
+import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
 import com.smartreserve.mq.message.OrderIssueMessage;
 import com.smartreserve.mq.message.OrderTimeoutMessage;
@@ -167,6 +170,10 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
 
     private final ReservationOrderMapper reservationOrderMapper;
     private final TicketTypeMapper ticketTypeMapper;
+    // 【这个依赖在干嘛】库存流水写入。库存的每一次变更（扣减/回补）都必须留痕，
+    //   否则 StockReconcileTask 的「流水净额 == 已售库存」断言永远不成立，
+    //   对账会变成「每轮都报假警报」—— 真出问题时反而被淹没。
+    private final StockFlowMapper stockFlowMapper;
     private final OrderTicketMapper orderTicketMapper;
     private final PaymentRecordMapper paymentRecordMapper;
     private final OutboxMessageMapper outboxMessageMapper;
@@ -607,6 +614,16 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
             throw new BizException(ResultCode.STOCK_NOT_READY, "库存确认失败，订单转入异常处理");
         }
 
+        // ---------- ②.5 写库存流水（对账依据） ----------
+        // 【这段代码在干嘛】记录「DB 库存扣了多少」到 t_stock_flow。
+        //   ① 为什么必须写：StockReconcileTask 的断言是
+        //      「SUM(change_type=3) - SUM(change_type=4) == sold_stock」，
+        //      不写流水这个等式永远不成立 → 对账退化成「每轮都报假警报」，真问题反被淹没；
+        //   ② 为什么放在这个位置：必须在 deductStock 成功之后、且与它在同一个事务里
+        //      （本方法已有 @Transactional），否则会出现「库存变了但没记录」的审计盲区。
+        recordStockFlow(message.getOrderNo(), message.getSessionId(), message.getTicketTypeId(),
+                StockChangeType.DB_DEDUCT, message.getQuantity(), "出票扣减");
+
         // ---------- ③ 生成票券（票号 + 二维码） ----------
         generateTickets(message);
 
@@ -886,7 +903,47 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         if (rows == 0) {
             log.warn("[库存回补] DB 回补未生效（可能已回补过）: bizNo={}, ticketTypeId={}",
                     bizNo, ticketTypeId);
+        } else {
+            // 【这段代码在干嘛】只有「真正回补成功」才写流水，与上面的幂等保护保持一致。
+            //   ⚠️ 若无条件写，重复回补会多记一笔 type=4，
+            //      导致「流水净额」比 sold_stock 少 → 对账反而报出反向差异。
+            //      流水必须精确镜像真实发生的库存变更，不能多记也不能少记。
+            recordStockFlow(bizNo, sessionId, ticketTypeId,
+                    StockChangeType.DB_ROLLBACK, quantity, "库存回补");
         }
+    }
+
+    /**
+     * 写一条库存流水（DB 侧）。
+     *
+     * <p><b>为什么必须有这个方法</b>：{@code StockReconcileTask} 的对账断言是
+     * {@code SUM(change_type=3) - SUM(change_type=4) == t_ticket_type.sold_stock}。
+     * 库存变更若不写流水，该等式永远不成立，对账会退化成「每轮都报假警报」——
+     * 真正的超卖 / 幽灵库存反而被淹没在噪音里。</p>
+     *
+     * <p><b>为什么必须与库存变更同事务</b>：否则会出现「库存变了但没记录」的审计盲区，
+     * 而对账正是靠流水来证明库存没有被改错的。</p>
+     *
+     * <p>⚠️ 只记录 DB 侧动作（3 扣减 / 4 回补）。Redis 侧的预扣/释放发生在
+     * 抢票同步热点路径上，在那里写 DB 流水会抵消「Redis 预扣避免碰 DB 热点」的设计初衷。</p>
+     *
+     * @param bizNo        业务单号（订单号）
+     * @param sessionId    场次 ID
+     * @param ticketTypeId 票种 ID
+     * @param changeType   变更类型（只应传 {@link StockChangeType#DB_DEDUCT} 或 {@link StockChangeType#DB_ROLLBACK}）
+     * @param changeNum    变更数量（正数）
+     * @param remark       备注，便于人工排查
+     */
+    private void recordStockFlow(String bizNo, Long sessionId, Long ticketTypeId,
+                                 StockChangeType changeType, int changeNum, String remark) {
+        StockFlow flow = new StockFlow();
+        flow.setBizNo(bizNo);
+        flow.setSessionId(sessionId);
+        flow.setTicketTypeId(ticketTypeId);
+        flow.setChangeType(changeType.getCode());
+        flow.setChangeNum(changeNum);
+        flow.setRemark(remark);
+        stockFlowMapper.insert(flow);
     }
 
     /**
