@@ -86,10 +86,6 @@ public class RedisConfig {
 
     /**
      * 自定义 RedisTemplate。
-     *
-     * <p>⚠️ {@code @Bean} 方法名 {@code redisTemplate} 会覆盖 Spring Boot 自动配置的默认实例，
-     * 这样业务代码注入 {@code RedisTemplate<String, Object>} 时拿到的就是本实例。</p>
-     *
      * @param connectionFactory Spring 自动配置的连接工厂（由 spring.data.redis.* 驱动）
      * @return 配置好序列化器的 RedisTemplate
      */
@@ -120,12 +116,6 @@ public class RedisConfig {
 
     /**
      * 构建 JSON 序列化器。
-     *
-     * <p><b>为什么要单独构造 ObjectMapper 而不是复用 Spring MVC 的那个</b>：
-     * Web 层的 ObjectMapper 经过 {@code Jackson2ObjectMapperBuilder} 定制
-     * （如 {@code NON_NULL}、日期格式），它<b>没有开启默认类型信息</b>，
-     * 直接拿来序列化到 Redis 会导致反序列化时丢失类型。两者的诉求不同，必须分开。</p>
-     *
      * @return JSON 序列化器
      */
     private GenericJackson2JsonRedisSerializer buildJsonSerializer() {
@@ -152,12 +142,6 @@ public class RedisConfig {
 
     /**
      * Redisson 客户端 —— 提供分布式锁、限流器等 RedisTemplate 不具备的能力。
-     *
-     * <p><b>为什么不直接用 RedisTemplate 实现分布式锁</b>：
-     * 自己实现需要处理「加锁原子性、锁续期（看门狗）、可重入、解锁原子性、
-     * 锁超时误删他人锁」等一系列细节，任何一个处理不当都会导致
-     * 「锁失效 → 数据错乱」。Redisson 已经把这些坑全部填好。</p>
-     *
      * @param redisProperties Spring Boot 自动绑定的 redis 配置（读 spring.data.redis.*）
      * @return Redisson 客户端
      */
