@@ -228,7 +228,7 @@ smart-reserve-platform/
 | 13 | 场次**列表**接口不返回 `canReserve` | 列表页无法置灰「已售罄」场次（详情页正常） | `judgeReservable` 仅在 `SessionServiceImpl.getSessionDetail` 中调用 |
 | 16 | **瞬时建连风暴下 35% 连接被拒** | 秒杀场景第一波流量直接打爆 TCP accept 队列，用户看到「连接失败」而非业务提示 | JMeter ramp=1s（1000 平台线程）实测 350 个 `Connection refused`；ramp=5s 则 0 错误、P50 从 860ms 降到 10ms。详见 `docs/03-压测与调优报告.md`「四·补」 |
 | 17 | Sentinel 限流点在**业务方法内**而非网关 | 连接与鉴权开销已经发生才被拒，削峰效果打折 | `@SentinelResource` 标在 `ReservationController.submitReservation` 上；建议前置到网关层 |
-| 14 | **`t_stock_flow` 只读不写 → 库存对账必然报假警报** | 每轮对账都对所有 `sold_stock > 0` 的票种打 ERROR「流水与已售库存不一致」，错误日志被灌满，**真问题会被淹没** | `t_stock_flow` 表 0 行；全项目 `stockFlowMapper` 只在 `StockReconcileTask` 里被读（`sumDeductionNet`），**没有任何 insert**。实测我下的 3 单立刻让 3001/3004/3005 各报 1 条不一致 |
+| 14 | ~~**`t_stock_flow` 只读不写 → 库存对账必然报假警报**~~ → **已于 2026-09-28 修复** | 修复后对账恢复有效性：由「每轮 5 条 ERROR」变为 `[库存对账] 已校验 5 个票种，流水与已售库存完全一致 ✓` | 新增 `common/enums/StockChangeType`（1预扣/2释放/3扣减/4回补）+ `ReservationOrderServiceImpl.recordStockFlow()`，在出票扣减写 `type=3`、库存回补写 `type=4`；历史数据已补录。实测：真实下单 → 流水自动写入（雪花 ID 可证为代码所写）→ 取消订单 → 回补流水 → 账目配平 |
 | 15 | 已 `ON_SALE(30)` 但库存键缺失的场次不会被补预热 | 用户抢票直接 `STOCK_NOT_READY`，且要人工预热才能恢复 | `SessionSaleTask.scanAndGoOnSale` 只查 `status = 20` 的场次；联调时场次 2001 正是这种状态，需手工 `SET stock:2001:3001 10` 才能下单 |
 
 ### ✅ 端到端联调验证（2026-09-17 实测）
@@ -268,13 +268,15 @@ smart-reserve-platform/
 | 控制台 | 每秒 3 行 SQL（`selectPendingMessages` 的 Preparing/Parameters/Total），一天约 26 万行 | 100 秒观察窗口内 **0 条 SQL / 0 条 DEBUG**，只剩 INFO 及以上 |
 | 文件 | `logs/*.log` 恒为 0 字节；logback 启动即警告 `Appender named [ASYNC_FILE] not referenced` | `logs/smart-reserve-platform.log` 正常写入（实测 4.7 KB / 28 行，全为 INFO）；`-error.log` 按 `LevelFilter=ERROR` 单独落盘 |
 | 级别 | `application.yml` / `application-dev.yml` / logback dev profile 三处都开到 DEBUG | 三处统一 INFO+（`com.smartreserve.mapper: info`，SQL 属 DEBUG 级因此不再打印），另给 `OutboxMessageMapper` 单独定 `warn` 作为第二道阀 |
-| 验证副产品 | — | 日志一落盘就抓到真问题：`StockReconcileTask` 每轮报 4 个票种不一致（见缺口 #14）——**改之前这些 ERROR 只闪一下控制台就没了** |
+| 验证副产品 | — | 日志一落盘就抓到真问题：`StockReconcileTask` 每轮报 4 个票种不一致（见缺口 #14，**已于 2026-09-28 修复**）——**改之前这些 ERROR 只闪一下控制台就没了** |
 
 **联调中发现并修复的 Bug**：
 
 | 严重度 | 问题 | 根因 | 修复 |
 | --- | --- | --- | --- |
 | **P0** | **免费订单（金额 0）永久卡在「支付中」** | `createPayment` 对免费订单只做 `10→20` 的 CAS 就返回 `FREE_xxx`，既无支付流水也无回调，而 `payable`/`cancellable` 都只认状态 `10` —— 用户既付不了款也取消不掉，永远拿不到可用票券；代码注释却写着「直接置为已支付」 | `createPayment` 在免费分支里补上 `updateStatusForPaidCas` 把订单推到 `30 已支付`；前端 `handlePay` 识别 `FREE_` 前缀后不再调模拟回调。已补单元回归测试 |
+| **P1** | **场次过期后状态永远停在「放票中」**（页面自相矛盾：标签显示「放票中」，横幅却显示「该场次已停止预约」） | `SessionInfoMapper.selectSessionsToFinish` 的 SQL 只 `SELECT id, session_no`，**漏查 `status`**；而 `SessionSaleTask.finishExpiredSessions` 拿 `session.getStatus()` 当 CAS 旧值 → 生成的 SQL 是 `WHERE status = NULL`（MySQL 中 `= NULL` 恒不成立）→ 影响行数恒为 0。又因失败分支写的是 `if (rows > 0) log(...)`，**连日志都不打**，属典型「静默失败」，功能自上线起从未生效 | SQL 补查 `status` 字段；CAS 未命中时补 `log.warn`。实测：8 个已过期 9~11 天的场次一次性置为「已结束」，页面标签与横幅恢复一致，第二轮任务不重复执行（幂等） |
+| **P1** | **库存对账永久假警报**（每 5 分钟刷 5 条 ERROR，真问题会被淹没） | 见上方缺口 #14：`t_stock_flow` 从未被写入 | 见缺口 #14：新增 `StockChangeType` 枚举 + `recordStockFlow()`；历史数据补录。**注意**：回补流水只在 `rollbackStock` 真正生效（`rows > 0`）时才写，否则重复回补会多记一笔导致流水净额反向偏差 |
 
 ### ✅ 前端 ↔ 后端接口契约（2026-09-17 已对齐）
 
