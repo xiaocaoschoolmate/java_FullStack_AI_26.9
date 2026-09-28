@@ -16,6 +16,7 @@ import com.smartreserve.mapper.OrderTicketMapper;
 import com.smartreserve.mapper.OutboxMessageMapper;
 import com.smartreserve.mapper.PaymentRecordMapper;
 import com.smartreserve.mapper.ReservationOrderMapper;
+import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
 import com.smartreserve.service.OrderPersistenceService;
 import com.smartreserve.service.SessionService;
@@ -73,6 +74,8 @@ class ReservationOrderServiceImplTest {
     @Mock
     private TicketTypeMapper ticketTypeMapper;
     @Mock
+    private StockFlowMapper stockFlowMapper;
+    @Mock
     private OrderTicketMapper orderTicketMapper;
     @Mock
     private PaymentRecordMapper paymentRecordMapper;
@@ -95,6 +98,7 @@ class ReservationOrderServiceImplTest {
         service = new ReservationOrderServiceImpl(
                 reservationOrderMapper,
                 ticketTypeMapper,
+                stockFlowMapper,
                 orderTicketMapper,
                 paymentRecordMapper,
                 outboxMessageMapper,
