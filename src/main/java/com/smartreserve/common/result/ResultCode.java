@@ -6,35 +6,7 @@ import lombok.RequiredArgsConstructor;
 /**
  * 全局响应码枚举
  *
- * <p><b>职责</b>：集中定义所有「框架级 + 业务级」响应码，是前后端契约的唯一来源。</p>
- *
- * <p><b>响应码分段规范（重要设计决策）</b>：</p>
- * <table border="1">
- *   <tr><th>区间</th><th>含义</th><th>示例</th></tr>
- *   <tr><td>0</td><td>成功</td><td>0 操作成功</td></tr>
- *   <tr><td>1xxxx</td><td>用户 / 认证 / 权限</td><td>10001 手机号未注册</td></tr>
- *   <tr><td>2xxxx</td><td>场次 / 票种 / 库存</td><td>20003 库存不足</td></tr>
- *   <tr><td>3xxxx</td><td>预约单 / 状态机</td><td>30002 订单状态不允许该操作</td></tr>
- *   <tr><td>4xxxx</td><td>支付 / 退款</td><td>40003 重复支付</td></tr>
- *   <tr><td>5xxxx</td><td>AI 客服 / 知识库</td><td>50002 知识库无匹配内容</td></tr>
- *   <tr><td>6xxxx</td><td>风控 / 限流</td><td>60001 请求过于频繁</td></tr>
- * </table>
- *
- * <p><b>为什么这样分段（设计决策解释）</b>：</p>
- * <ol>
- *   <li><b>可定位</b>：看到 3xxxx 就知道问题出在预约域，排查时能直接锁定模块，不用全局搜索。</li>
- *   <li><b>可扩展</b>：新业务模块直接申请一个新号段，不会与已有错误码冲突，
- *       避免「1001 既是登录失败又是库存不足」这种历史遗留问题。</li>
- *   <li><b>可分类告警</b>：4xxxx（资金）与 6xxxx（风控）可以配置不同的告警等级，
- *       资金类错误码可以直接触发电话告警。</li>
- * </ol>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li>{@code @Getter} + {@code @RequiredArgsConstructor}：Lombok 为 final 字段生成全参构造，
- *       枚举常量写法 {@code SUCCESS(0, "操作成功")} 即调用该构造器。</li>
- *   <li>枚举天生线程安全（JVM 保证枚举常量的初始化是原子的），适合做全局常量。</li>
- * </ul>
+ *集中定义所有「框架级 + 业务级」响应码，是前后端契约的唯一来源
  *
  * @author smart-reserve
  * @since 1.0.0

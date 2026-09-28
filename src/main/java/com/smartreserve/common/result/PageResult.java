@@ -14,26 +14,6 @@ import java.util.function.Function;
 /**
  * 分页结果包装类
  *
- * <p><b>职责</b>：屏蔽持久层分页对象（MyBatis-Plus 的 {@code IPage} / PageHelper 的 {@code PageInfo}），
- * 让 Controller 层不直接暴露 ORM 框架的类，前端也只需对接一种分页结构。</p>
- *
- * <p><b>为什么不直接把 {@code IPage} 返回给前端（设计决策解释）</b>：</p>
- * <ol>
- *   <li><b>解耦</b>：{@code IPage} 是 MyBatis-Plus 的类型，直接返回意味着「换 ORM 就要改前端」，
- *       也意味着 ORM 的字段变更会意外泄漏成接口变更。</li>
- *   <li><b>收敛字段</b>：{@code IPage} 序列化后会带出 {@code searchCount}、{@code optimizeCountSql}
- *       等内部字段，对前端是噪音。</li>
- *   <li><b>便于统一改造</b>：未来要做「游标分页」或「无限滚动」时，只需改这一个类。</li>
- * </ol>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li>{@code of(IPage, Function)} 泛型方法：把「实体分页」转换成「VO 分页」，
- *       避免在 Service 里手写循环 copy 的重复代码。</li>
- *   <li>{@code Function<T, R>}：JDK 8 函数式接口，配合方法引用
- *       （如 {@code PageResult.of(page, this::toVO)}）使用非常简洁。</li>
- * </ul>
- *
  * @param <T> 记录类型（通常是 VO）
  * @author smart-reserve
  * @since 1.0.0
@@ -105,10 +85,7 @@ public class PageResult<T> implements Serializable {
     }
 
     /**
-     * 从 MyBatis-Plus 的分页对象构建分页结果，并将记录逐条转换为目标类型。
-     *
-     * <p><b>为什么需要转换</b>：持久层返回的是 Entity（与数据库表一一对应，含
-     * {@code deleted}、{@code version} 等内部字段），对外应返回 VO（只含前端需要的字段）。</p>
+     * 从 MyBatis-Plus 的分页对象构建 分页结果，并将记录逐条转换为目标类型。
      *
      * <p><b>⚠️ 泛型设计说明</b>：这里用两个类型参数 {@code <S, T>}，
      * 源类型与目标类型分开声明，因此可以<b>直接传方法引用</b>：</p>
