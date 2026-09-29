@@ -62,13 +62,13 @@ public interface SessionInfoMapper extends BaseMapper<SessionInfo> {
      * @return 影响行数。0 表示已被其他实例处理
      */
     @Update("""
-            UPDATE t_session
-            SET status = #{toStatus},
+            update t_session
+            set status = #{toStatus},
                 version = version + 1,
                 update_time = NOW()
-            WHERE id = #{sessionId}
-              AND status = #{fromStatus}
-              AND deleted = 0
+            where id = #{sessionId}
+              and status = #{fromStatus}
+              and deleted = 0
             """)
     int updateStatusCas(@Param("sessionId") Long sessionId,
                         @Param("fromStatus") Integer fromStatus,

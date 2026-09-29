@@ -26,37 +26,6 @@ import java.util.stream.Collectors;
 /**
  * 全局异常处理器
  *
- * <p><b>职责</b>：拦截所有从 Controller 抛出的异常，统一转换为 {@link Result} 结构，
- * 并按异常类型决定日志级别与对外文案。</p>
- *
- * <p><b>核心设计决策一：为什么用 {@code @RestControllerAdvice} 而不是在每个 Controller 写 try-catch</b></p>
- * <ul>
- *   <li>Controller 里若充斥 try-catch，业务代码会被淹没，可读性极差。</li>
- *   <li>集中处理意味着「异常 → 响应」的映射规则只有一处，改一处全局生效。</li>
- *   <li>{@code @RestControllerAdvice} = {@code @ControllerAdvice} + {@code @ResponseBody}，
- *       返回的对象会被 Jackson 自动序列化为 JSON。</li>
- * </ul>
- *
- * <p><b>核心设计决策二：日志分级（这是最容易被忽视、也最能体现功底的一点）</b></p>
- * <table border="1">
- *   <tr><th>异常类型</th><th>日志级别</th><th>是否打堆栈</th><th>理由</th></tr>
- *   <tr><td>BizException（业务异常）</td><td>WARN</td><td>❌ 不打</td>
- *       <td>属于「预期内的失败」（库存不足/限购超限）。高并发下每秒可能上万次，
- *           打堆栈会让日志文件瞬间膨胀并拖慢磁盘 IO。只记 code + message 即可定位。</td></tr>
- *   <tr><td>参数校验失败</td><td>WARN</td><td>❌ 不打</td>
- *       <td>通常是前端传参问题，不是服务端 bug。打堆栈毫无价值。</td></tr>
- *   <tr><td>系统异常（未预期）</td><td>ERROR</td><td>✅ 打</td>
- *       <td>这是真正的 bug，必须保留完整堆栈用于定位。同时应接入告警。</td></tr>
- * </table>
- *
- * <p><b>核心设计决策三：对外文案与对内日志分离</b></p>
- * <ul>
- *   <li><b>对外</b>：只返回「用户能看懂且不泄露实现」的文案。
- *       例如返回「系统繁忙，请稍后重试」，而不是「Connection refused: redis:6379」。</li>
- *   <li><b>对内</b>：日志里记录完整异常信息（含堆栈、请求路径、参数），便于排查。</li>
- *   <li>理由：异常信息常包含表名、字段名、内网 IP、SQL 片段，直接返回给前端属于信息泄露。</li>
- * </ul>
- *
  * <p><b>涉及知识点</b>：</p>
  * <ul>
  *   <li>{@code @ExceptionHandler} 的匹配优先级：越具体的异常类型优先匹配。
@@ -79,7 +48,6 @@ public class GlobalExceptionHandler {
     /**
      * 处理业务异常 —— 最高频的异常分支。
      *
-     * <p>业务异常是「设计内的失败」，不需要堆栈，只需错误码与文案。</p>
      *
      * @param ex      业务异常
      * @param request 当前请求（用于日志记录接口路径）
@@ -95,8 +63,6 @@ public class GlobalExceptionHandler {
 
     /**
      * 处理 {@code @RequestBody} 对象参数校验失败。
-     *
-     * <p>例：{@code @Valid @RequestBody ReservationSubmitDTO dto} 中某个字段违反 {@code @NotNull}。</p>
      *
      * @param ex 校验异常
      * @return 统一响应结果
@@ -116,8 +82,6 @@ public class GlobalExceptionHandler {
     /**
      * 处理表单 / 查询参数绑定校验失败。
      *
-     * <p>例：{@code @Valid SessionQueryDTO query}（非 @RequestBody）校验失败。</p>
-     *
      * @param ex 绑定异常
      * @return 统一响应结果
      */
@@ -133,8 +97,6 @@ public class GlobalExceptionHandler {
 
     /**
      * 处理方法级参数校验失败。
-     *
-     * <p>例：Controller 上标 {@code @Validated}，方法参数写 {@code @Min(1) @Max(100) Integer size}。</p>
      *
      * @param ex 约束违反异常
      * @return 统一响应结果
@@ -165,8 +127,6 @@ public class GlobalExceptionHandler {
     /**
      * 处理参数类型不匹配。
      *
-     * <p>例：{@code /api/session/detail/abc} 但方法签名是 {@code Long id}。</p>
-     *
      * @param ex 异常
      * @return 统一响应结果
      */
@@ -179,9 +139,6 @@ public class GlobalExceptionHandler {
 
     /**
      * 处理请求体解析失败（JSON 格式错误、字段类型不匹配等）。
-     *
-     * <p>⚠️ 安全考虑：不能把 {@code ex.getMessage()} 直接返回，
-     * 它会暴露实体类的字段名与包路径（Jackson 的报错信息非常详细）。</p>
      *
      * @param ex 异常
      * @return 统一响应结果
@@ -211,9 +168,6 @@ public class GlobalExceptionHandler {
     /**
      * 处理上传文件超过大小限制。
      *
-     * <p>⚠️ 知识点：该异常在进入 Controller 之前就由 {@code MultipartResolver} 抛出，
-     * 所以必须在全局处理器里捕获，否则用户看到的是 Tomcat 的默认错误页。</p>
-     *
      * @param ex 异常
      * @return 统一响应结果
      */
@@ -226,10 +180,6 @@ public class GlobalExceptionHandler {
     /**
      * 处理 404 —— 找不到处理器。
      *
-     * <p>⚠️ 前置条件：{@code spring.mvc.throw-exception-if-no-handler-found=true}
-     * 且 {@code spring.web.resources.add-mappings=false}，
-     * 否则 Spring 会先交给静态资源处理器，返回默认的 404 页面而非本处理器的 JSON。</p>
-     *
      * @param ex 异常
      * @return 统一响应结果
      */
@@ -241,10 +191,6 @@ public class GlobalExceptionHandler {
 
     /**
      * 处理 404 —— Spring 6.1 新增的静态资源未找到异常。
-     *
-     * <p>⚠️ 知识点：Spring Framework 6.1（Boot 3.2+）新增 {@code NoResourceFoundException}，
-     * 它继承自 {@code ServletException} 而非 {@code NoHandlerFoundException}，
-     * 若不单独捕获会落到兜底分支并被记为 ERROR 级别，产生大量无意义的错误告警。</p>
      *
      * @param ex 异常
      * @return 统一响应结果

@@ -1,11 +1,6 @@
--- =====================================================================================
+
 --  AI智能客服 + 高并发预约双核平台 —— 数据库结构初始化脚本
--- =====================================================================================
---  执行方式：
---    方式一（推荐）：docker compose up -d  —— MySQL 容器首次启动时自动执行
---    方式二（手动）：mysql -uroot -p < sql/01-schema.sql
---
---  ⚠️ 重要约定
+
 --    1. 所有表统一包含 5 个公共字段：id / create_time / update_time / deleted / version
 --       （对应 Java 侧的 BaseEntity，由 MyMetaObjectHandler 自动填充）
 --    2. 状态类字段一律用 TINYINT 数字码而非 VARCHAR 枚举字符串
@@ -23,16 +18,12 @@
 --    · 唯一索引不只是「约束」，更是「幂等的物理保证」—— 见各表的说明
 -- =====================================================================================
 
--- 知识点：显式指定字符集与排序规则，避免依赖服务器默认值（不同环境可能不同）
--- utf8mb4_0900_ai_ci 是 MySQL 8.0 的默认排序规则，性能优于 utf8mb4_general_ci
 CREATE DATABASE IF NOT EXISTS `smart_reserve`
     DEFAULT CHARACTER SET utf8mb4
     DEFAULT COLLATE utf8mb4_0900_ai_ci;
 
 USE `smart_reserve`;
 
--- 知识点：临时关闭外键检查，避免建表顺序导致的失败
--- ⚠️ 注意：本项目【不使用物理外键】，原因见文末「关于外键」的说明
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
@@ -61,14 +52,8 @@ CREATE TABLE `t_user`
     `version`         INT          NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
     PRIMARY KEY (`id`),
     -- 唯一索引：手机号是登录唯一标识，必须唯一
-    -- ⚠️ 为什么不加 deleted 列做「逻辑删除下的唯一」：
-    --    加 deleted 后，两条已删除记录（deleted 都为 1）会互相冲突。
-    --    正确做法是「注销时改写手机号」为 13800000000_del_{时间戳}，
-    --    这样既保留了历史数据，又释放了手机号。
     UNIQUE KEY `uk_mobile` (`mobile`),
     -- 组合索引：运营查「近 N 天新增的冻结用户」
-    -- ⚠️ 为什么不给 status 单独建索引：区分度只有 3 个值，
-    --    优化器通常认为全表扫描更快，单列索引会被忽略
     KEY `idx_status_create` (`status`, `create_time`),
     KEY `idx_risk_level` (`risk_level`)
 ) ENGINE = InnoDB
@@ -101,9 +86,6 @@ CREATE TABLE `t_ops_user`
 
 -- -------------------------------------------------------------------------------------
 --  t_audit_log —— 操作审计日志
--- -------------------------------------------------------------------------------------
---  设计要点：出事故时能回答「是谁在什么时候改了什么」，改前改后的快照都要留
---  ⚠️ 审计日志是「不可篡改的旁路记录」，写失败不应影响业务（异步写 + 失败降级到本地文件）
 -- -------------------------------------------------------------------------------------
 DROP TABLE IF EXISTS `t_audit_log`;
 CREATE TABLE `t_audit_log`
@@ -182,10 +164,6 @@ CREATE TABLE `t_session`
 -- -------------------------------------------------------------------------------------
 --  t_ticket_type —— 票种（库存预扣与扣减的真实维度）
 -- -------------------------------------------------------------------------------------
---  ⚠️ 库存为什么是「票种级」而非「场次级」：
---     限购、价格、退款规则都挂在票种上，场次级无法表达「成人票没了但儿童票还有」
---     场次的 total_stock 只是「各票种库存之和」的展示视图
--- -------------------------------------------------------------------------------------
 DROP TABLE IF EXISTS `t_ticket_type`;
 CREATE TABLE `t_ticket_type`
 (
@@ -212,21 +190,6 @@ CREATE TABLE `t_ticket_type`
     KEY `idx_session_status` (`session_id`, `status`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='票种表（库存的真实维度）';
-
--- ⚠️⚠️ 库存扣减的核心 SQL（理解它才能理解「为什么不超卖」）：
---
---   UPDATE t_ticket_type
---   SET sold_stock = sold_stock + #{qty}, version = version + 1
---   WHERE id = #{id}
---     AND total_stock - sold_stock - locked_stock >= #{qty};
---
---   ❌ 绝不能「先 SELECT 查库存，再 UPDATE 扣减」：
---      线程A: SELECT → 可用 1
---      线程B: SELECT → 可用 1     ← 两个线程都读到 1
---      两个 UPDATE 都执行 → 卖了 2 张，但只有 1 张 → 超卖
---
---   ✅ 把校验条件写进 WHERE，由 InnoDB 行锁保证原子性：
---      两个 UPDATE 串行执行，第二个执行时条件已不满足 → 影响行数 0 → 业务拒绝
 
 
 -- =====================================================================================

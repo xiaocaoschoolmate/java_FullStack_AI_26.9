@@ -30,49 +30,6 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * 场次服务实现
  *
- * <p><b>职责</b>：实现 {@link SessionService} 定义的全部场次业务能力。</p>
- *
- * <p><b>一、关于 {@code @Transactional} 的正确使用（重要）</b></p>
- * <table border="1">
- *   <tr><th>要点</th><th>说明</th></tr>
- *   <tr><td>标注位置</td>
- *       <td>⚠️ 标在<b>实现类</b>的方法上（《阿里巴巴Java开发手册》要求），不要标在接口上</td></tr>
- *   <tr><td>生效条件</td>
- *       <td>⚠️ 必须是<b>外部调用</b>。同类内部方法调用（{@code this.xxx()}）不走代理，
- *           事务<b>不生效</b>。这是最经典的「事务失效」原因</td></tr>
- *   <tr><td>方法可见性</td><td>⚠️ 必须是 {@code public}，private/protected 方法上的注解会被忽略</td></tr>
- *   <tr><td>回滚规则</td>
- *       <td>默认只对 {@code RuntimeException} 和 {@code Error} 回滚。
- *           受检异常不回滚，需要显式写 {@code rollbackFor = Exception.class}</td></tr>
- *   <tr><td>只读优化</td>
- *       <td>纯查询方法用 {@code @Transactional(readOnly = true)}，
- *           可让数据库做读优化（MySQL 会跳过部分 undo log 处理），并防止误写</td></tr>
- * </table>
- *
- * <p><b>二、⚠️ 为什么库存要「先读 Redis 再降级读 DB」</b></p>
- * <ul>
- *   <li>DB 的 {@code sold_stock} 是<b>最终一致</b>的值，在异步出票完成前会滞后。</li>
- *   <li>若列表页直接展示 DB 值，用户会看到「显示有票，点进去提示售罄」——
- *       这是最伤害体验的场景之一。</li>
- *   <li>Redis 的库存是预扣后的<b>实时</b>值，必须优先读它。</li>
- *   <li>⚠️ Redis 未命中时（未预热/已过期）降级读 DB：
- *       此时数值可能不准，但<b>聊胜于无</b>，且不会造成超卖
- *       （真正的扣减在 Redis Lua 里做，Redis 不可用会快速失败）。</li>
- * </ul>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>{@code Wrappers.lambdaQuery()}</b>：类型安全的条件构造器。
- *       用 {@code SessionInfo::getStatus} 方法引用代替字符串 {@code "status"}，
- *       <b>字段改名时编译期就报错</b>。</li>
- *   <li><b>条件构造器的「条件开关」</b>：{@code .eq(condition, field, value)}，
- *       第一个参数为 false 时该条件不拼进 SQL。
- *       一个方法即可支持所有筛选组合，无需写 if 分支。</li>
- *   <li><b>雪花 ID vs 业务编号</b>：主键用雪花 ID（分布式友好），
- *       同时生成一个带日期前缀的业务编号（人类可读），
- *       两者各司其职。</li>
- * </ul>
- *
  * @author smart-reserve
  * @since 1.0.0
  */
@@ -92,16 +49,12 @@ public class SessionServiceImpl implements SessionService {
     private static final DateTimeFormatter SESSION_NO_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     /**
-     * 场次详情缓存 TTL（秒）。
-     * <p>⚠️ 不能设太长：库存与状态会变，过长会导致用户看到「已售罄但实际有票」。</p>
+     * 场次详情缓存 TTL（秒）
      */
     private static final long SESSION_CACHE_TTL = 600L;
 
     /**
-     * 分页查询场次列表（C端）。
-     *
-     * <p>⚠️ 使用 {@code readOnly = true}：纯查询不涉及写入，
-     * 让数据库做读优化，同时从机制上防止误写。</p>
+     * 分页查询场次列表（C端）
      *
      * @param category  类目（可空）
      * @param pageQuery 分页参数
@@ -109,9 +62,7 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(readOnly = true)
-    // 【这个方法在干嘛】C 端场次列表分页查询（未登录也能看）。
-    //   ① 只查「对客户端可见」的状态（已发布/放票中/售罄等），草稿和已下架不返回；
-    //   ② 分页交给 MyBatis-Plus 的分页插件生成 LIMIT，不是把全表查出来再内存分页。
+    //C 端场次列表分页查询（未登录也能看）。
     public PageResult<SessionVO> pageSessions(Integer category, PageQuery pageQuery) {
         // 分页对象：current 从 1 开始
         Page<SessionInfo> page = new Page<>(pageQuery.safeCurrent(), pageQuery.safeSize());
@@ -143,7 +94,7 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 查询场次详情（含票种与实时库存）。
+     * 查询场次详情（含票种与实时库存）
      *
      * @param sessionId 场次 ID
      * @param userId    当前用户 ID（可为 null）
@@ -151,9 +102,8 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(readOnly = true)
-    // 【这个方法在干嘛】场次详情（含票种列表与实时余票），是用户下单前看的那一页。
-    //   ① userId 允许为 null：这个接口在 JWT 白名单里，游客可访问；传了 userId 才额外判断「该用户还剩多少限购额度」；
-    //   ② 余票取的是 Redis 而不是 DB 的 sold_stock —— 因为 Redis 才是「预扣后的真实可售量」，DB 是异步实扣、会滞后。
+    // 场次详情（含票种列表与实时余票），是用户下单前看的那一页  游客
+    //  余票取的是 Redis ——Redis 是「预扣后的真实可售量」，DB 是异步实扣、会滞后
     public SessionVO getSessionDetail(Long sessionId, Long userId) {
         // 参数校验：查询不存在的场次应返回明确的业务错误，而不是空对象
         SessionInfo session = BizException.notNull(
@@ -187,7 +137,7 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 创建场次（运营端）。
+     * 创建场次（运营端）
      *
      * @param dto       创建参数
      * @param opsUserId 操作人 ID
@@ -195,10 +145,6 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】运营创建场次（含票种），是整条链路的起点。
-    //   ① 时间校验：开始/结束/开售/停售四个时间必须满足先后关系（validateTimeRange），
-    //      否则会出现「还没开售就已经停售」这种脏数据；
-    //   ② 新建的场次是「草稿」状态，不会被 C 端看到，必须再调发布接口才对外可见。
     public Long createSession(SessionCreateDTO dto, Long opsUserId) {
         // ---------- 1. 跨字段业务校验（JSR-380 单字段注解无法表达） ----------
         validateTimeRange(dto);
@@ -225,7 +171,7 @@ public class SessionServiceImpl implements SessionService {
                 .mapToInt(SessionCreateDTO.TicketItemDTO::getTotalStock)
                 .sum());
 
-        // ⚠️ 知识点：insert 后 MyBatis-Plus 会把生成的雪花 ID 回填到实体对象
+        // insert 后 MyBatis-Plus 会把生成的雪花 ID 回填到实体对象
         sessionInfoMapper.insert(session);
 
         // ---------- 3. 批量创建票种 ----------
@@ -239,7 +185,7 @@ public class SessionServiceImpl implements SessionService {
             // 初始已售与预扣均为 0
             ticketType.setSoldStock(0);
             ticketType.setLockedStock(0);
-            // 未单独指定时继承场次的限购数
+            // 票种限购数统一取场次级配置（DTO 未提供票种级覆盖）
             ticketType.setPerUserLimit(dto.getPerUserLimit());
             ticketType.setTicketKind(item.getTicketKind());
             ticketType.setSpecJson(item.getSpecJson());
@@ -255,19 +201,16 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 发布场次。
-     *
-     * <p>草稿/待发布 → 已发布。⚠️ 用 CAS 更新防止并发重复发布。</p>
+     * 发布场次
      *
      * @param sessionId 场次 ID
      * @param opsUserId 操作人 ID
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】发布场次：让 C 端能看到它。
-    //   ① 状态流转走状态机白名单（草稿 → 待发布/已发布），不允许从任意状态乱跳；
-    //   ② 发布后由定时任务 SessionSaleTask 在开售时间到达时把它推进到「放票中」，
-    //      并预热 Redis 库存键（这一步很关键，不预热抢票会直接失败）。
+    //    状态流转走状态机白名单（草稿 → 待发布/已发布），不允许从任意状态乱跳；
+    //    发布后由定时任务 SessionSaleTask 在开售时间到达时把它推进到「放票中」，
+    //     并预热 Redis 库存键（这一步很关键，不预热抢票会直接失败）。
     public void publishSession(Long sessionId, Long opsUserId) {
         SessionInfo session = BizException.notNull(
                 sessionInfoMapper.selectById(sessionId),
@@ -293,7 +236,7 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 下架场次。
+     * 下架场次
      *
      * <p>⚠️ <b>逻辑下架，不物理删除</b>：已产生的订单仍需继续走完流程，
      * 物理删除会让历史订单变成孤儿数据。</p>
@@ -304,9 +247,8 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】下架场次（运营手动停售）。
-    //   ① 为什么用「下架」而不是直接删除：已经产生的订单要继续有效，删除会让历史订单查不到场次；
-    //   ② 下架会记录原因（reason 参数），写进操作审计日志，便于事后追责与复盘。
+    //    为什么用「下架」而不是直接删除：已经产生的订单要继续有效，删除会让历史订单查不到场次；
+    //    下架会记录原因（reason 参数），写进操作审计日志，便于事后追责与复盘。
     public void offlineSession(Long sessionId, String reason, Long opsUserId) {
         SessionInfo session = BizException.notNull(
                 sessionInfoMapper.selectById(sessionId),
@@ -345,7 +287,7 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 获取场次实体。
+     * 获取场次实体
      *
      * @param sessionId 场次 ID
      * @return 场次实体
@@ -363,7 +305,7 @@ public class SessionServiceImpl implements SessionService {
     // ==================================================================================
 
     /**
-     * 分页查询场次（运营端）。
+     * 分页查询场次（运营端）
      *
      * <p><b>与 C 端的核心区别</b>：运营端能看<b>所有状态</b>的场次
      * （含草稿、待发布、已下架），且支持按状态筛选。</p>
@@ -397,7 +339,7 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 更新场次（运营端）。
+     * 更新场次（运营端）
      *
      * <p><b>⚠️ 两个关键设计</b>：</p>
      * <ol>
@@ -427,9 +369,9 @@ public class SessionServiceImpl implements SessionService {
         }
 
         // ---------- ② 构建更新对象（只设置非 null 字段） ----------
-        // ⚠️ MyBatis-Plus 的 updateById 默认策略是 NOT_NULL：
-        //    只有非 null 字段才会被拼进 UPDATE 语句，
-        //    所以「只传部分字段」的局部更新天然被支持
+        //  MyBatis-Plus 的 updateById 默认策略是 NOT_NULL：
+        //  只有非 null 字段才会被拼进 UPDATE 语句，
+        //  所以「只传部分字段」的局部更新天然被支持
         SessionInfo update = new SessionInfo();
         update.setId(dto.getId());
         update.setTitle(dto.getTitle());
@@ -442,13 +384,13 @@ public class SessionServiceImpl implements SessionService {
         update.setSaleEndTime(dto.getSaleEndTime());
         update.setPerUserLimit(dto.getPerUserLimit());
         update.setRuleJson(dto.getRuleJson());
-        // ⚠️ 必须回传 version，否则乐观锁退化为「无锁更新」
+        //   必须回传 version，否则乐观锁退化为「无锁更新」
         update.setVersion(dto.getVersion());
 
-        // ---------- ③ 跨字段时间校验（仅校验本次提交的时间字段） ----------
+        // ---------- 跨字段时间校验（仅校验本次提交的时间字段） ----------
         validateTimeRangeForUpdate(existing, dto);
 
-        // ---------- ④ 执行更新（乐观锁由 MyBatis-Plus 自动追加 WHERE version = ?） ----------
+        // ---------- 执行更新（乐观锁由 MyBatis-Plus 自动追加 WHERE version = ?） ----------
         int rows = sessionInfoMapper.updateById(update);
         if (rows == 0) {
             // 乐观锁冲突：期间有他人修改过
@@ -456,7 +398,7 @@ public class SessionServiceImpl implements SessionService {
                     "场次已被他人修改，请刷新后重试");
         }
 
-        // ---------- ⑤ 清除缓存，避免用户看到旧数据 ----------
+        // ----------  清除缓存，避免用户看到旧数据 ----------
         redisUtil.delete(String.format(RedisKeyConstants.SESSION_DETAIL, dto.getId()));
 
         log.info("[场次更新] sessionId={}, opsUserId={}", dto.getId(), opsUserId);
@@ -474,15 +416,14 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】删除场次（逻辑删除）。
-    //   ① 为什么是逻辑删除：与全项目约定一致，数据只标记不物理删，保留可追溯性；
-    //   ② ⚠️ 限制：已经产生订单的场次不应该删（停售请用下架接口），否则历史订单会指向不存在的场次。
+    //   为什么是逻辑删除：与全项目约定一致，数据只标记不物理删，保留可追溯性；
+    //   ⚠️ 限制：已经产生订单的场次不应该删（停售请用下架接口），否则历史订单会指向不存在的场次。
     public void deleteSession(Long sessionId, Long opsUserId) {
         SessionInfo session = BizException.notNull(
                 sessionInfoMapper.selectById(sessionId),
                 ResultCode.SESSION_NOT_FOUND);
 
-        // ---------- ① 检查是否已产生订单 ----------
+        // ---------- 检查是否已产生订单 ----------
         // ⚠️ 这一步是「数据完整性保护」，不能省
         Long orderCount = reservationOrderMapper.selectCount(
                 Wrappers.<com.smartreserve.entity.ReservationOrder>lambdaQuery()
@@ -492,14 +433,14 @@ public class SessionServiceImpl implements SessionService {
                     "该场次已产生 " + orderCount + " 笔订单，不可删除。如需停止预约请使用「下架」");
         }
 
-        // ---------- ② 逻辑删除（@TableLogic 自动转成 UPDATE ... SET deleted = 1） ----------
+        // ---------- 逻辑删除（@TableLogic 自动转成 UPDATE ... SET deleted = 1） ----------
         sessionInfoMapper.deleteById(sessionId);
 
-        // ---------- ③ 同步逻辑删除该场次的票种 ----------
+        // ---------- 同步逻辑删除该场次的票种 ----------
         ticketTypeMapper.delete(Wrappers.<TicketType>lambdaQuery()
                 .eq(TicketType::getSessionId, sessionId));
 
-        // ---------- ④ 清理缓存 ----------
+        // ---------- 清理缓存 ----------
         redisUtil.delete(String.format(RedisKeyConstants.SESSION_DETAIL, sessionId));
 
         log.warn("[场次删除] sessionId={}, sessionNo={}, opsUserId={}",
