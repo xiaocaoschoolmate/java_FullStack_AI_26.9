@@ -215,7 +215,11 @@ public class RateLimitAspect {
     /**
      * 构建限流 Key。
      *
-     * <p>格式：{@code rate:{dimension}:{identity}:{业务key}:{时间戳}}</p>
+     * <p>Key 形态由 {@link RedisKeyConstants} 集中管理，分两种：</p>
+     * <ul>
+     *   <li>单秒窗口（{@code window == 1}）：{@code rate:{维度}:{标识}:{yyyyMMddHHmmss}}</li>
+     *   <li>多秒窗口（{@code window > 1}）：{@code rate:{维度}:{标识}:{业务key}:{桶号}}</li>
+     * </ul>
      *
      * <p>⚠️ <b>降级链路</b>：USER → IP → GLOBAL。
      * 每一层都取不到时才降级到下一层，<b>绝不会「跳过限流」</b>。</p>
@@ -226,19 +230,21 @@ public class RateLimitAspect {
      */
     private String buildRateKey(RateLimit rateLimit, int window) {
         String identity = resolveIdentity(rateLimit.dimension());
+        // 维度名（user / ip / global）—— 三个维度共用 RATE_LIMIT 模板，Key 形态由常量类集中管理
+        String dimension = rateLimit.dimension().name().toLowerCase();
 
         if (window == 1) {
             // 单秒窗口：Key 带秒级时间戳，每秒自动滚动
-            return String.format("rate:%s:%s:%s",
-                    rateLimit.dimension().name().toLowerCase(),
+            return String.format(RedisKeyConstants.RATE_LIMIT,
+                    dimension,
                     identity,
                     LocalDateTime.now().format(WINDOW_FORMAT));
         }
 
         // 多秒窗口：用「当前时间 / 窗口大小」做分桶，保证同一窗口内的请求落在同一个 Key 上
         long bucket = System.currentTimeMillis() / 1000 / window;
-        return String.format("rate:%s:%s:%s:%d",
-                rateLimit.dimension().name().toLowerCase(),
+        return String.format(RedisKeyConstants.RATE_LIMIT_BUCKET,
+                dimension,
                 identity,
                 rateLimit.key(),
                 bucket);

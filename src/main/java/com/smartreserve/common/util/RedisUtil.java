@@ -14,38 +14,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Redis 通用操作工具类
- *
- * <p><b>职责</b>：封装 {@link RedisTemplate} 的常用操作，统一 Key 前缀处理与异常语义，
- * 让业务代码不必直接面对 Redis 客户端 API。</p>
- *
- * <p><b>设计决策一：为什么不直接用 RedisTemplate</b></p>
- * <ul>
- *   <li>{@code RedisTemplate} 的 API 比较底层，业务代码里到处写
- *       {@code redisTemplate.opsForValue().set(...)} 很啰嗦。</li>
- *   <li>更关键的是<b>序列化策略不透明</b>：默认 JDK 序列化存进去是乱码，
- *       若每个调用点都自己指定序列化器，迟早会不一致。
- *       统一封装后，序列化策略只在 {@code RedisConfig} 里定义一次。</li>
- * </ul>
- *
- * <p><b>设计决策二：为什么所有方法都不吞异常（重要）</b></p>
- * <ul>
- *   <li>很多项目的 RedisUtil 会 {@code try { ... } catch (Exception e) { return null; }}
- *       —— 这在缓存场景（如查场次详情）是可以的，<b>但在抢票链路是灾难</b>：
- *       库存扣减失败却返回 null，上层误判为「库存充足」，直接导致超卖。</li>
- *   <li>因此本类<b>不捕获异常</b>，让 {@code RedisConnectionFailureException}
- *       一路抛到 {@code GlobalExceptionHandler}，触发「快速失败」保护。</li>
- *   <li>需要降级的场景（如缓存读取）由调用方显式 try-catch，
- *       这样「哪里能降级、哪里不能」在代码里一目了然。</li>
- * </ul>
- *
- * <p><b>设计决策三：为什么单独提供 {@link #executeLua} 方法</b></p>
- * <ul>
- *   <li>Lua 脚本在 Redis 中<b>单线程原子执行</b>，是「检查 + 修改」类操作
- *       （如库存预扣）唯一可靠的手段。</li>
- *   <li>用 {@code MULTI/EXEC} 事务做不到：Redis 事务不支持在事务中读取值再据此做分支判断。</li>
- *   <li>用分布式锁性能差：锁粒度大、有超时风险，且锁失效后仍需校验库存。</li>
- * </ul>
+ * Redis 通用操作工具类 封装 {@link RedisTemplate} 的常用操作，统一 Key 前缀处理与异常语义
  *
  * <p><b>涉及知识点</b>：</p>
  * <ul>
@@ -554,9 +523,9 @@ public class RedisUtil {
     // ==================================================================================
 
     /**
-     * 执行 Lua 脚本。
+     * 执行 Lua 脚本
      *
-     * <p><b>为什么库存预扣必须用 Lua</b>：</p>
+     * <p><b>为什么库存预扣必须用 Lua</b>：</p>  原子性
      * <pre>
      *   ❌ 错误做法（存在并发窗口）：
      *      Long stock = get(stockKey);          // 线程A、B 都读到 1

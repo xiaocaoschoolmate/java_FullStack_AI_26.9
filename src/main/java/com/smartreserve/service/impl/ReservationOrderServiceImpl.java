@@ -44,7 +44,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -183,8 +182,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     private final RedisUtil redisUtil;
     private final ReservationProperties reservationProperties;
     private final ObjectMapper objectMapper;
-
-    private static final DateTimeFormatter ORDER_NO_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     /**
      * 出票后订单的有效期 TTL（秒）—— 覆盖「放票到开场」的周期
@@ -491,12 +488,19 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
      * 渠道回调可能比「订单置为支付中（20）」这一步更快到达，
      * 此时订单还是「待支付（10）」。若只允许从 20 流转，会漏掉这类回调。</p>
      *
+     * <p>⚠️ <b>本方法的 {@code @Transactional} 实际不生效</b>：唯一调用方是同类内部的
+     * {@code mockPaySuccess}（{@code this.} 调用绕过 AOP 代理），事务由调用方提供，当前行为正确。
+     * 但若删掉 {@code mockPaySuccess} 上的注解，本方法会<b>静默失去事务</b>（不报错、不回滚）。
+     * 彻底修复方式见 {@code OrderPersistenceService}：抽成独立类走代理调用。</p>
+     *
      * @param outTradeNo     我方支付单号
      * @param channelTradeNo 渠道流水号
      * @param amountCent     渠道返回金额（<b>必须校验</b>）
      * @param rawNotify      原始回调报文
      */
     @Override
+    // ⚠️ 本注解不生效 —— 唯一调用方是同类内部的 mockPaySuccess（this. 调用绕过 AOP 代理）。
+    //    事务实际由 mockPaySuccess 提供；若删掉那边的注解，这里会静默失去事务（详见上方 javadoc）。
     @Transactional(rollbackFor = Exception.class)
     public void handlePaymentCallback(String outTradeNo, String channelTradeNo,
                                       Integer amountCent, String rawNotify) {

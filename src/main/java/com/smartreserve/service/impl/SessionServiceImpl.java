@@ -49,11 +49,6 @@ public class SessionServiceImpl implements SessionService {
     private static final DateTimeFormatter SESSION_NO_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     /**
-     * 场次详情缓存 TTL（秒）
-     */
-    private static final long SESSION_CACHE_TTL = 600L;
-
-    /**
      * 分页查询场次列表（C端）
      *
      * @param category  类目（可空）
@@ -96,8 +91,16 @@ public class SessionServiceImpl implements SessionService {
     /**
      * 查询场次详情（含票种与实时库存）
      *
+     * <p>⚠️ {@code userId} 当前<b>未被使用</b>：C 端传登录用户、运营端传 null，行为完全一致。
+     * 预留给「限购额度判断 / 是否已预约」——实现该能力时在 {@code judgeReservable} 里接上。</p>
+     *
+     * <p>⚠️ <b>本方法刻意不做缓存</b>：返回体包含「实时余票」（取自 Redis 预扣后的库存键，
+     * 见 {@code readRemainingStock}）。若把整个 VO 缓存哪怕 1 分钟，用户就会看到过期余票，
+     * 即「显示已售罄但实际有票」或反之。因此运营端的下架 / 更新 / 删除<b>也不需要</b>清缓存
+     * （此前那三处 {@code redisUtil.delete(session:detail:...)} 删的是从不存在的 Key，已移除）。</p>
+     *
      * @param sessionId 场次 ID
-     * @param userId    当前用户 ID（可为 null）
+     * @param userId    当前用户 ID（可为 null，<b>暂未使用</b>）
      * @return 场次详情 VO
      */
     @Override
@@ -267,9 +270,6 @@ public class SessionServiceImpl implements SessionService {
             throw new BizException(ResultCode.SESSION_STATUS_ILLEGAL, "场次状态已变更，请刷新后重试");
         }
 
-        // 清除缓存，避免用户继续看到已下架的场次
-        redisUtil.delete(String.format(RedisKeyConstants.SESSION_DETAIL, sessionId));
-
         log.warn("[场次下架] sessionId={}, sessionNo={}, reason={}, opsUserId={}",
                 sessionId, session.getSessionNo(), reason, opsUserId);
     }
@@ -398,9 +398,6 @@ public class SessionServiceImpl implements SessionService {
                     "场次已被他人修改，请刷新后重试");
         }
 
-        // ----------  清除缓存，避免用户看到旧数据 ----------
-        redisUtil.delete(String.format(RedisKeyConstants.SESSION_DETAIL, dto.getId()));
-
         log.info("[场次更新] sessionId={}, opsUserId={}", dto.getId(), opsUserId);
     }
 
@@ -439,9 +436,6 @@ public class SessionServiceImpl implements SessionService {
         // ---------- 同步逻辑删除该场次的票种 ----------
         ticketTypeMapper.delete(Wrappers.<TicketType>lambdaQuery()
                 .eq(TicketType::getSessionId, sessionId));
-
-        // ---------- 清理缓存 ----------
-        redisUtil.delete(String.format(RedisKeyConstants.SESSION_DETAIL, sessionId));
 
         log.warn("[场次删除] sessionId={}, sessionNo={}, opsUserId={}",
                 sessionId, session.getSessionNo(), opsUserId);

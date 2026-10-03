@@ -161,8 +161,7 @@ public class AuthServiceImpl implements AuthService {
         //              ② 短信内容不能包含敏感信息
         //              ③ 需要处理运营商侧的发送回执
         if (mockSmsEnabled) {
-            // ⚠️ 学习项目：直接打印到日志，方便本地联调。
-            //    生产环境必须关闭（否则验证码会出现在日志里，等于公开）
+            // 直接打印到日志，方便本地联调  生产环境必须关闭
             log.warn("[模拟短信] 手机号={}, 验证码={}, IP={} （⚠️ 仅开发环境，生产必须关闭 mock-sms-enabled）",
                     mobile, code, clientIp);
         } else {

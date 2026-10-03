@@ -15,7 +15,7 @@ import org.springframework.util.StringUtils;
 /**
  * 操作审计服务实现
  *
- * <p><b>职责</b>：把审计日志写入数据库，失败时降级到本地日志文件。</p>
+ *把审计日志写入数据库，失败时降级到本地日志文件
  *
  * <p><b>一、⚠️ 为什么用独立的 Service 类而不是把 {@code @Async} 写在切面里</b></p>
  * <pre>

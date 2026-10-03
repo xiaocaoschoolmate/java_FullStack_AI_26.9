@@ -46,6 +46,18 @@ package com.smartreserve.common.constant;
  *       <td>固定窗口限流的最小实现；滑动窗口可用 ZSet</td></tr>
  * </table>
  *
+ * <p><b>四、⚠️ 「预留未启用」标记的含义（清理代码前必读）</b></p>
+ * <ul>
+ *   <li>带此标记的常量是<b>已规划但尚未接线</b>的 Key，保留是为了记录设计意图，
+ *       <b>不代表当前代码在用</b>。</li>
+ *   <li>判断一个常量是否该删，标准不是「有没有被引用」，而是
+ *       <b>「它的设计意图是否已被别的机制取代」</b>。被取代的才删
+ *       （例：{@code stock:flow} 已由 DB 表 {@code t_stock_flow} 取代，故移除）。</li>
+ *   <li>反面教材：{@code session:detail} 曾经「有删除逻辑、没有写入逻辑」，
+ *       制造了「缓存已生效」的假象 —— 这种自相矛盾的半成品必须清掉，
+ *       而不是加个标记留着。</li>
+ * </ul>
+ *
  * @author smart-reserve
  * @since 1.0.0
  */
@@ -68,17 +80,11 @@ public final class RedisKeyConstants {
     public static final String STOCK_TICKET = "stock:%d:%d";
 
     /**
-     * 库存预扣流水（用于对账与补偿）。Key 模板：{@code stock:flow:{orderNo}}
-     * <p><b>值类型</b>：Hash，记录预扣时的库存快照。</p>
-     * <p><b>为什么需要</b>：Redis 预扣成功但 DB 落库失败时，
-     * 补偿任务需要知道「该回滚多少库存、回滚到哪个票种」，这些信息必须可查。</p>
-     */
-    public static final String STOCK_FLOW = "stock:flow:%s";
-
-    /**
      * 库存预热完成标记。Key 模板：{@code stock:ready:{sessionId}}
      * <p><b>为什么需要</b>：放票瞬间若库存还没预热完，用户请求会打到 DB。
      * 该标记用于「库存未就绪则快速失败」，避免带病放票。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前放票任务未写入该标记，抢票链路也未校验。</p>
      */
     public static final String STOCK_READY = "stock:ready:%d";
 
@@ -124,6 +130,8 @@ public final class RedisKeyConstants {
      * 订单状态变更锁（兜底）。Key 模板：{@code lock:order:{orderNo}}
      * <p>⚠️ 正常情况下状态变更靠 DB 的 CAS 就够了，不需要分布式锁。
      * 该锁仅用于「需要跨 Redis + DB 的复合操作」（如取消 + 回补库存 + 触发递补）。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前实现未使用（CAS 已足够）。</p>
      */
     public static final String LOCK_ORDER = "lock:order:%s";
 
@@ -131,6 +139,8 @@ public final class RedisKeyConstants {
      * 文档向量化锁。Key 模板：{@code lock:ai:doc:{docId}}
      * <p><b>为什么需要</b>：运营可能重复点击「重新向量化」，
      * 加锁避免同一文档被并行处理导致 chunk 数据重复。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前向量化流程未加锁。</p>
      */
     public static final String LOCK_AI_DOCUMENT = "lock:ai:doc:%d";
 
@@ -155,16 +165,26 @@ public final class RedisKeyConstants {
      * <p><b>值类型</b>：String（JSON）。</p>
      * <p><b>⚠️ 必须包含 saleStartTime</b>：放票时间校验必须用缓存里的服务端时间，
      * 而不是前端传来的时间（前端时间可篡改）。</p>
+     *
+     * <p>⚠️ <b>预留未启用，且默认不要启用</b>：{@code SessionService.getSessionDetail()}
+     * 刻意直接查 DB —— 返回体含「实时余票」，把整个 VO 缓存起来会让用户看到过期余票。
+     * 若将来确实要缓存，<b>只能缓存场次的静态字段</b>（标题 / 时间 / 场馆），
+     * 余票必须每次实时读 {@code stock:} 键。</p>
      */
     public static final String SESSION_DETAIL = "session:detail:%d";
 
     /**
      * 场次列表缓存。Key 模板：{@code session:list:{category}:{page}}
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前列表直接查 DB。启用前需先解决
+     * 「运营改场次后如何失效分页缓存」—— 分页 Key 维度多，逐页删除代价高。</p>
      */
     public static final String SESSION_LIST = "session:list:%d:%d";
 
     /**
      * 放票中场次集合（Set）。用于定时任务快速找到需要预热的场次。
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前放票任务直接扫 DB 的 {@code t_session}。</p>
      */
     public static final String SESSION_ON_SALE_SET = "session:on-sale";
 
@@ -173,26 +193,31 @@ public final class RedisKeyConstants {
     // ==================================================================================
 
     /**
-     * 用户级限流计数。Key 模板：{@code rate:user:{userId}:{yyyyMMddHHmmss}}
+     * 限流计数（单秒窗口）。Key 模板：{@code rate:{维度}:{标识}:{yyyyMMddHHmmss}}
+     *
+     * <p>维度取自 {@code RateLimit.Dimension} 枚举的小写名（{@code user} / {@code ip} / {@code global}），
+     * 由 {@code RateLimitAspect.buildRateKey()} 拼接。三个维度<b>共用同一个模板</b> ——
+     * 此前按维度拆成 {@code rate:user:%d:%s} 等三个常量，与通用模板同形冗余，已合并。</p>
+     *
+     * <p><b>三个维度的设计意图</b>：{@code user} 最公平（一人刷不影响他人）；
+     * {@code ip} 拦住「同一台机器注册大量账号绕过用户级限流」；
+     * {@code global} 是最后一道闸门。降级顺序 USER → IP → GLOBAL，<b>绝不跳过限流</b>。</p>
+     *
      * <p><b>实现</b>：{@code INCR} + 首次设置 {@code EXPIRE 1}，
      * 构成「每秒固定窗口」限流。返回值为当前秒内请求数，超过阈值则拒绝。</p>
+     *
      * <p><b>为什么 Key 里带时间戳</b>：固定窗口限流的标准做法 ——
      * 每秒一个独立计数器，天然实现「窗口滚动」，无需额外清理。</p>
      */
-    public static final String RATE_LIMIT_USER = "rate:user:%d:%s";
+    public static final String RATE_LIMIT = "rate:%s:%s:%s";
 
     /**
-     * IP 级限流计数。Key 模板：{@code rate:ip:{ip}:{yyyyMMddHHmmss}}
-     * <p><b>为什么用户级之外还要 IP 级</b>：黄牛会注册大量账号绕过用户级限流，
-     * IP 级限流能拦住「同一台机器刷多个账号」。</p>
+     * 限流计数（多秒窗口，分桶）。Key 模板：{@code rate:{维度}:{标识}:{业务key}:{桶号}}
+     *
+     * <p>桶号 = {@code 当前秒 / 窗口大小}，保证同一窗口内的请求落在同一个 Key 上，
+     * 避免「窗口边界处瞬时放行双倍流量」。</p>
      */
-    public static final String RATE_LIMIT_IP = "rate:ip:%s:%s";
-
-    /**
-     * 全局限流计数。Key 模板：{@code rate:global:{yyyyMMddHHmmss}}
-     * <p>最后一道闸门：即使前面都绕过了，全局阈值仍能保护后端。</p>
-     */
-    public static final String RATE_LIMIT_GLOBAL = "rate:global:%s";
+    public static final String RATE_LIMIT_BUCKET = "rate:%s:%s:%s:%d";
 
     // ==================================================================================
     //  八、AI 知识库
@@ -203,6 +228,8 @@ public final class RedisKeyConstants {
      * <p><b>为什么需要版本号</b>：文档更新时要重建全部 chunk。
      * 若直接覆盖，用户在重建过程中会检索到「半新半旧」的知识。
      * 用版本号实现「先写完新版本，再原子切换生效版本」，同时支持一键回滚。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前文档更新直接覆盖 chunk，未做版本切换。</p>
      */
     public static final String AI_DOC_VERSION = "ai:doc:version:%d";
 
@@ -215,6 +242,8 @@ public final class RedisKeyConstants {
     /**
      * AI 会话上下文。Key 模板：{@code ai:chat:ctx:{chatSessionId}}
      * <p><b>值类型</b>：List，存放最近 N 轮问答（用于多轮对话的 Query Rewrite）。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前问答不保留多轮上下文。</p>
      */
     public static final String AI_CHAT_CONTEXT = "ai:chat:ctx:%d";
 
@@ -226,11 +255,15 @@ public final class RedisKeyConstants {
      * 场次实时预约量计数（看板用）。Key 模板：{@code stat:order:{sessionId}}
      * <p><b>为什么不用 SELECT COUNT(*)</b>：看板要秒级刷新，
      * 大表 COUNT 会拖垮数据库。Redis INCR 是 O(1)，看板直接读。</p>
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前看板走 {@code t_daily_stat} 预聚合表，未用 Redis 计数。</p>
      */
     public static final String STAT_SESSION_ORDER_COUNT = "stat:order:%d";
 
     /**
      * 全局实时抢票 QPS 计数。
+     *
+     * <p>⚠️ <b>预留未启用</b>：当前未做实时 QPS 统计。</p>
      */
     public static final String STAT_GLOBAL_QPS = "stat:global:qps:%s";
 
@@ -315,6 +348,9 @@ public final class RedisKeyConstants {
         /**
          * 场次详情缓存：10 分钟。
          * <p>⚠️ 不能设太长：库存与状态会变，过长会导致用户看到「已售罄但实际有票」。</p>
+         *
+         * <p>⚠️ <b>预留未启用</b>：{@code SessionService.getSessionDetail()} 刻意不缓存
+         * （返回体含实时余票）。详见 {@code RedisKeyConstants.SESSION_DETAIL} 的说明。</p>
          */
         public static final long SESSION_DETAIL = 600L;
 
