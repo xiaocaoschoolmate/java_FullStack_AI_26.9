@@ -16,41 +16,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 创建场次请求 DTO（运营端）
- *
- * <p><b>职责</b>：接收运营创建场次的参数，含嵌套的票种列表。</p>
- *
- * <p><b>一、嵌套校验：{@code @Valid} 的级联作用（重要知识点）</b></p>
- * <ul>
- *   <li>若只在 Controller 参数上写 {@code @Valid}，
- *       <b>嵌套对象（{@code ticketTypes} 里的元素）内部的校验注解不会生效</b>。</li>
- *   <li>必须在集合字段上再标一次 {@code @Valid}，才能触发级联校验。</li>
- *   <li>⚠️ 这是「明明写了 {@code @NotNull} 却校验不生效」的最常见原因，
- *       排查时要重点检查嵌套层级。</li>
- * </ul>
- *
- * <p><b>二、时间字段的校验逻辑（跨字段约束）</b></p>
- * <p>「放票时间必须早于场次开始时间」这类约束<b>无法用单字段注解表达</b>，
- * 因为 JSR-380 的标准注解只作用于单个字段。三种解法：</p>
- * <table border="1">
- *   <tr><th>方案</th><th>评价</th></tr>
- *   <tr><td>自定义类级校验注解（{@code @Constraint} 标注在类上）</td>
- *       <td>✅ 最规范，可复用。缺点是实现成本较高</td></tr>
- *   <tr><td>在 Service 层手动校验并抛 {@code BizException}</td>
- *       <td>✅ 本项目采用。简单直接，且业务语义更强
- *           （能给出「放票时间不能晚于场次开始时间」这种精确提示）</td></tr>
- *   <tr><td>用 {@code @AssertTrue} 标注一个 getter 方法</td>
- *       <td>⚠️ 可行但会把校验逻辑混进 DTO 的 getter，可读性差</td></tr>
- * </table>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>{@code @NotEmpty} 用于集合</b>：判断集合非 null 且 size &gt; 0。
- *       ⚠️ 不要用 {@code @NotNull} 校验集合 —— 它允许空集合通过，
- *       而「创建场次却没有任何票种」是无效的业务请求。</li>
- *   <li><b>{@code @Size(max = ...)} 用于集合</b>：限制集合大小，
- *       防止一次提交上千个票种（DoS 防护）。</li>
- * </ul>
+ * 创建场次请求 DTO（运营端）  接收运营创建场次的参数，含嵌套的票种列表
  *
  * @author smart-reserve
  * @since 1.0.0
@@ -152,10 +118,10 @@ public class SessionCreateDTO implements Serializable {
     private String ruleJson;
 
     /**
-     * 票种列表（<b>嵌套校验</b>）。
+     * 票种列表（<b>嵌套校验</b>）
      *
-     * <p>⚠️ {@code @Valid} 必须加在这里，否则 {@code TicketItemDTO} 内部的
-     * {@code @NotNull} 等注解不会生效。这是嵌套校验的关键。</p>
+     * ⚠️ {@code @Valid} 必须加在这里，否则 {@code TicketItemDTO} 内部的
+     * {@code @NotNull} 等注解不会生效。这是嵌套校验的关键
      */
     @Valid
     @NotEmpty(message = "至少需要一个票种")
