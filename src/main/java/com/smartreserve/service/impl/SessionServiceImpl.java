@@ -203,9 +203,9 @@ public class SessionServiceImpl implements SessionService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    //    状态流转走状态机白名单（草稿 → 待发布/已发布），不允许从任意状态乱跳；
-    //    发布后由定时任务 SessionSaleTask 在开售时间到达时把它推进到「放票中」，
-    //     并预热 Redis 库存键（这一步很关键，不预热抢票会直接失败）。
+    //  状态流转走状态机白名单（草稿 → 待发布/已发布）
+    //  发布后由定时任务 SessionSaleTask 在开售时间到达时把它推进到「放票中」
+    //  并预热 Redis 库存键（不预热抢票会直接失败）
     public void publishSession(Long sessionId, Long opsUserId) {
         SessionInfo session = BizException.notNull(
                 sessionInfoMapper.selectById(sessionId),
