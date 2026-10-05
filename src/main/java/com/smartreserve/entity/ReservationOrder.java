@@ -12,74 +12,7 @@ import java.time.LocalDateTime;
 
 /**
  * 预约单实体（对应表 t_reservation_order）—— <b>本项目最核心的实体</b>
- *
- * <p><b>职责</b>：承载一次预约的完整生命周期，是状态机的宿主。</p>
- *
- * <p><b>一、关键字段的设计理由</b></p>
- * <table border="1">
- *   <tr><th>字段</th><th>设计理由</th></tr>
- *   <tr><td>{@code orderNo}</td>
- *       <td>对外业务单号（如 {@code R202609161830001234}）。
- *           客服按此查单；也用于「支付渠道的回调定位」——
- *           渠道回调只会带我方单号，不会带 19 位雪花 ID</td></tr>
- *   <tr><td>{@code sessionStartTime}</td>
- *       <td>⚠️ <b>冗余字段</b>：场次开始时间。
- *           「我的预约」列表需要按场次时间排序展示，
- *           若不冗余，每查一次列表都要 join 场次表。
- *           <b>归属</b>：下单时写入一次，永不更新（场次时间不会变）</td></tr>
- *   <tr><td>{@code ticketTypeName}</td>
- *       <td>⚠️ <b>快照字段</b>：票种名称。
- *           运营改名后，历史订单必须仍显示「下单时的名称」，
- *           否则用户看到的订单与记忆不符，引发客诉</td></tr>
- *   <tr><td>{@code unitPriceCent} / {@code totalAmountCent}</td>
- *       <td>⚠️ <b>快照字段</b>：价格。同理，改价不能影响历史订单。
- *           <b>财务原则：交易凭证上的金额必须在交易发生时固化</b></td></tr>
- *   <tr><td>{@code requestId}</td>
- *       <td>幂等号。配合 {@code uk_request_id} 唯一索引，
- *           是「防重复提交」的最后一道防线（Redis 挂了也不会重复下单）</td></tr>
- *   <tr><td>{@code expireTime}</td>
- *       <td>支付截止时间 = 出票完成时间 + 15 分钟。
- *           超时扫描任务依据 {@code idx_status_expire} 索引快速定位过期订单</td></tr>
- *   <tr><td>{@code cancelReason}</td>
- *       <td>⚠️ <b>取消原因必须区分</b>（用户取消/超时/运营取消/风控）。
- *           不区分就无法做运营分析，也无法划分责任</td></tr>
- *   <tr><td>{@code status}</td>
- *       <td>状态码（tinyint）。⚠️ 用数字码而非枚举字符串，
- *           8 条理由见 {@code OrderStatus} 类注释</td></tr>
- * </table>
- *
- * <p><b>二、为什么需要 {@code t_user_session_quota} 而不是在订单表上加唯一约束</b></p>
- * <ul>
- *   <li>限购规则是「每人每场次最多 2 张」，且<b>取消后额度要释放</b>。</li>
- *   <li>唯一索引只能表达「唯一」或「不唯一」，<b>无法表达「最多 N 条」</b>，
- *       更无法表达「只有有效订单才计数」。</li>
- *   <li>若硬用 {@code (user_id, session_id, active_flag)} 唯一索引，
- *       只能限制「1 条有效订单」，无法支持限购 2 张。</li>
- *   <li><b>结论</b>：用独立的计数表 + 条件更新
- *       （{@code UPDATE ... WHERE used_count + n <= limit_count}）才能精确表达该语义。</li>
- * </ul>
- *
- * <p><b>三、状态机的实现位置（重要架构决策）</b></p>
- * <ul>
- *   <li><b>白名单校验</b>放在 {@code OrderStatus.canTransferTo()} ——
- *       拦住「逻辑上不该发生」的流转（代码 bug、误调用）。</li>
- *   <li><b>并发控制</b>靠 SQL 的 CAS：{@code UPDATE ... WHERE id = ? AND status = ?} ——
- *       拦住「并发下同时发生」的流转（重复回调、定时任务与用户操作撞车）。</li>
- *   <li>⚠️ <b>为什么不用 version 字段做 CAS</b>：
- *       「状态」本身就是最精确的并发控制条件，语义比版本号清晰得多。
- *       {@code WHERE status = 10} 一眼就能看出「只有待支付状态才能被取消」，
- *       而 {@code WHERE version = 3} 则需要回溯上下文才知道意图。</li>
- * </ul>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>快照 vs 引用</b>：订单类实体应<b>快照</b>关键信息（价格、名称），
- *       而不是只存外键。因为「历史凭证必须忠实反映当时的约定」，
- *       这是财务系统的铁律。</li>
- *   <li><b>冗余字段的归属必须明确</b>：本表冗余了 {@code sessionStartTime}、
- *       {@code ticketTypeName}、{@code unitPriceCent}，全部是
- *       「下单时写入一次、永不更新」的字段，因此不会产生不一致。</li>
- * </ul>
+ * 承载一次预约的完整生命周期，是状态机的宿主
  *
  * @author smart-reserve
  * @since 1.0.0

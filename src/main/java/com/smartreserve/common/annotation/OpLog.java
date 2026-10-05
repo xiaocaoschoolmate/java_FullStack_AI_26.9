@@ -7,9 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 操作审计注解
- *
- * <p><b>职责</b>：标注在运营端的写操作方法上，由 {@code OpLogAspect} 切面自动记录审计日志。</p>
+ * 操作审计注解  标注在运营端的写操作方法上，由 {@code OpLogAspect} 切面自动记录审计日志
  *
  * <p><b>一、为什么用「注解 + AOP」而不是「在方法里手动写日志」</b></p>
  * <table border="1">
