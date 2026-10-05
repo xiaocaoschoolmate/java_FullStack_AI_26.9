@@ -11,46 +11,7 @@ import java.io.Serializable;
 import java.time.LocalDateTime;
 
 /**
- * 预约单响应 VO
- *
- * <p><b>职责</b>：定义预约单接口返回给前端的数据结构。</p>
- *
- * <p><b>一、为什么不能直接返回 Entity（必须转 VO）</b></p>
- * <table border="1">
- *   <tr><th>问题</th><th>直接返回 Entity 的后果</th></tr>
- *   <tr><td>泄露内部字段</td>
- *       <td>{@code deleted}、{@code version} 等内部实现字段被暴露给前端。
- *           前端看到 {@code version} 可能误以为可以自己控制并发</td></tr>
- *   <tr><td>暴露数据模型</td>
- *       <td>数据库加一个字段，接口响应就变了 ——
- *           这是「接口被数据库绑架」的典型症状</td></tr>
- *   <tr><td>无法聚合展示数据</td>
- *       <td>前端要显示「订单状态文案」，Entity 里只有数字码，
- *           前端不得不自己维护一份状态码 → 文案的映射表（重复且易不同步）</td></tr>
- *   <tr><td>无法做字段裁剪</td>
- *       <td>运营端和 C 端需要的字段不同，共用一个 Entity 就会互相妥协</td></tr>
- * </table>
- *
- * <p><b>二、本 VO 的关键设计：{@code statusDesc} 与 {@code countdownSeconds}</b></p>
- * <ul>
- *   <li>{@code statusDesc}：状态的中文描述由<b>服务端</b>提供，
- *       前端直接展示即可。这样改文案只需改 Java 枚举，前端零改动。
- *       ⚠️ 若让前端维护映射表，文案变更时前后端必然不同步。</li>
- *   <li>{@code countdownSeconds}：支付倒计时的剩余秒数由<b>服务端计算</b>。
- *       若让前端用「expireTime - 当前时间」自己算，
- *       用户改一下本地系统时间就能「延长」倒计时（虽然服务端会拒绝，
- *       但体验上会造成困惑）。<b>服务端给绝对秒数，前端只做倒数</b>是最稳的做法。</li>
- * </ul>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>静态工厂方法 {@code from(Entity)}</b>：把「Entity → VO」的转换逻辑
- *       放在 VO 内部，避免 Service 层出现大段 {@code vo.setXxx(entity.getXxx())}。
- *       ⚠️ 复杂转换（涉及多表聚合）建议用 MapStruct，但简单转换手写更直观。</li>
- *   <li><b>{@code amountYuan}</b>：金额字段同时提供「分」和「元」两种表示。
- *       ⚠️ 元用 String 而非 double —— 前端展示金额时用字符串最安全，
- *       避免 JavaScript 浮点运算带来的精度问题。</li>
- * </ul>
+ * 预约单响应 VO  定义预约单接口返回给前端的数据结构
  *
  * @author smart-reserve
  * @since 1.0.0

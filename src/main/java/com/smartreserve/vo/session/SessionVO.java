@@ -12,39 +12,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 场次响应 VO
- *
- * <p><b>职责</b>：定义场次接口返回给前端的数据结构（含票种列表与实时库存）。</p>
- *
- * <p><b>一、关键设计：剩余库存由服务端实时计算</b></p>
- * <ul>
- *   <li>{@code totalStock} 来自 DB 的冗余汇总字段，{@code remainingStock}
- *       必须从 <b>Redis</b> 读取（因为 Redis 才是预扣后的实时值）。</li>
- *   <li>⚠️ <b>绝不能从 DB 读剩余库存</b>：DB 的 {@code sold_stock} 是最终一致的值，
- *       在出票异步完成前会滞后。若展示 DB 值，用户会看到
- *       「显示有票，点进去却提示售罄」的糟糕体验。</li>
- *   <li>⚠️ 也不能让前端自己算：前端拿不到预扣中的数量。</li>
- * </ul>
- *
- * <p><b>二、{@code saleStatusDesc} 与 {@code canReserve} 的服务端职责</b></p>
- * <ul>
- *   <li>「现在能不能预约」涉及多个条件的组合判断：
- *       场次状态 = 放票中、当前时间在放票区间内、库存 &gt; 0、用户未超限购。</li>
- *   <li>这个判断必须<b>在服务端做</b>：前端无法知道「用户已预约几张」
- *       （需要查库），也无法信任本地时间。</li>
- *   <li>服务端返回 {@code canReserve} + {@code cannotReserveReason}，
- *       前端只负责展示按钮和灰化提示 —— 逻辑不重复，也不会不同步。</li>
- * </ul>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>缓存与数据库的读路径设计</b>：
- *       「展示型字段走缓存（快）」、「一致性敏感字段走 DB（准）」。
- *       库存恰好两者都占，所以采用「总量走 DB、剩余量走 Redis」的混合策略。</li>
- *   <li><b>VO 的嵌套结构</b>：{@code ticketTypes} 用内部静态类而非复用 Entity，
- *       因为票种对前端展示的字段（价格格式化、库存、可预约状态）
- *       与 Entity 的字段（{@code version}、{@code lockedStock}）并不相同。</li>
- * </ul>
+ * 场次响应 VO  定义场次接口返回给前端的数据结构（含票种列表与实时库存）
  *
  * @author smart-reserve
  * @since 1.0.0

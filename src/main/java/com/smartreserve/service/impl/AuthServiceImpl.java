@@ -27,9 +27,7 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 
 /**
- * 鉴权服务实现
- *
- * <p><b>职责</b>：实现 {@link AuthService} 定义的验证码、登录、登出能力。</p>
+ * 鉴权服务实现   手机验证码发送、C 端登录（含自动注册）、运营端登录、登出
  *
  * <p><b>一、验证码生成：为什么用 {@code SecureRandom} 而不是 {@code Random}</b></p>
  * <table border="1">

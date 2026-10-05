@@ -10,29 +10,7 @@ import java.io.Serializable;
 import java.time.LocalDateTime;
 
 /**
- * 候补信息 VO
- *
- * <p><b>【在业务链路中的位置和作用】</b>：
- * 「候补状态查询」接口的响应体，让用户知道「我排在第几位、还要等多久」。</p>
- *
- * <p><b>【涉及的技术原理】</b>：
- * {@code queuePosition} 由服务端通过 Redis {@code ZRANK} 计算 ——
- * 这是 ZSet 相对于 List 的核心优势：<b>O(logN) 就能算出任意成员的排名</b>。
- * 若用 List 实现队列，「查我排第几」需要遍历整个列表（O(N)）。</p>
- *
- * <p><b>【业务边界处理】</b>
- * <ul>
- *   <li>Redis 中查不到排名（ZSet 丢失）时，{@code queuePosition} 返回 null，
- *       前端展示为「排队中」而不显示具体位次 —— 不显示好过显示错误的位次。</li>
- *   <li>已递补的用户（status=2）不再计算排名，改为展示 {@code expireTime} 倒计时。</li>
- * </ul>
- *
- * <p><b>【并发扩大 10 倍会先出什么问题】</b>：
- * {@code ZRANK} 本身是 O(logN)，但<b>每个用户每次刷新都查一次</b>，
- * 若有 10 万人在不断刷新候补位次，会产生 10 万次/秒的 Redis 查询。
- * <b>应对</b>：① 前端限制刷新频率（如 10 秒一次）；
- * ② 服务端对查询结果做短 TTL 缓存（如 5 秒），
- * 因为位次变化本来就不需要秒级实时。</p>
+ * 候补信息 VO  「候补状态查询」接口的响应体，让用户知道「我排在第几位、还要等多久」
  *
  * @author smart-reserve
  * @since 1.0.0
