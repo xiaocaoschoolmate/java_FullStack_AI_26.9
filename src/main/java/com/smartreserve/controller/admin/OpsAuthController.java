@@ -16,9 +16,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 运营端鉴权接口
+ * 运营端鉴权接口  运营账号登录
  *
- * <p><b>职责</b>：运营账号登录。</p>
+ * <p><b>职责</b>：。</p>
  *
  * <p><b>一、⚠️ 为什么运营端登录路径是 {@code /api/admin/auth/login} 而不是 {@code /api/auth/ops-login}</b></p>
  * <table border="1">

@@ -11,9 +11,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 场次状态枚举
- *
- * <p><b>职责</b>：描述场次从「草稿」到「结束」的完整生命周期。</p>
+ * 场次状态枚举  描述场次从「草稿」到「结束」的完整生命周期
  *
  * <p><b>状态流转图</b></p>
  * <pre>

@@ -11,38 +11,7 @@ import com.smartreserve.vo.session.SessionVO;
 import java.util.List;
 
 /**
- * 场次服务接口
- *
- * <p><b>职责</b>：场次的查询、创建、发布、下架等业务操作。</p>
- *
- * <p><b>设计决策：为什么要「接口 + 实现类」而不是直接写一个 Service 类</b></p>
- * <table border="1">
- *   <tr><th>维度</th><th>只有实现类</th><th>接口 + 实现类（本项目）</th></tr>
- *   <tr><td>Spring AOP 代理</td>
- *       <td>⚠️ 只能用 CGLIB（继承代理），无法代理 final 类/方法</td>
- *       <td>✅ 可用 JDK 动态代理（基于接口），也可用 CGLIB</td></tr>
- *   <tr><td>调用方依赖</td><td>依赖具体实现，耦合紧</td>
- *       <td>依赖抽象，便于替换实现与 Mock 测试</td></tr>
- *   <tr><td>契约清晰度</td>
- *       <td>方法签名与实现混在一起</td>
- *       <td>✅ 接口即契约，一眼看清「这个服务对外提供什么能力」</td></tr>
- *   <tr><td>多实现</td>
- *       <td>❌ 不支持</td>
- *       <td>✅ 支持（如「正常实现」+「降级实现」）</td></tr>
- * </table>
- * <p>⚠️ 注意：{@code @Transactional} 标注在<b>实现类</b>而非接口上。
- * 虽然标在接口上也能工作（Spring 会读取接口注解），
- * 但《阿里巴巴Java开发手册》要求标在实现类上，因为这样更直观、且避免代理模式差异带来的困惑。</p>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>Service 层不应返回 Entity</b>：对外（Controller）应返回 VO，
- *       避免数据库模型泄漏到接口层。⚠️ 但 Service 之间的内部调用可以传 Entity
- *       （避免无意义的转换开销）。</li>
- *   <li><b>Service 方法命名规范</b>：查询用 {@code get/list/page/count}，
- *       写入用 {@code create/update/delete}，
- *       业务动作用动词短语（{@code publish}/{@code offline}）。</li>
- * </ul>
+ * 场次服务接口  场次的查询、创建、发布、下架等业务操作
  *
  * @author smart-reserve
  * @since 1.0.0

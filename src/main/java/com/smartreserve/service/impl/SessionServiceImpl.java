@@ -91,14 +91,6 @@ public class SessionServiceImpl implements SessionService {
     /**
      * 查询场次详情（含票种与实时库存）
      *
-     * <p>⚠️ {@code userId} 当前<b>未被使用</b>：C 端传登录用户、运营端传 null，行为完全一致。
-     * 预留给「限购额度判断 / 是否已预约」——实现该能力时在 {@code judgeReservable} 里接上。</p>
-     *
-     * <p>⚠️ <b>本方法刻意不做缓存</b>：返回体包含「实时余票」（取自 Redis 预扣后的库存键，
-     * 见 {@code readRemainingStock}）。若把整个 VO 缓存哪怕 1 分钟，用户就会看到过期余票，
-     * 即「显示已售罄但实际有票」或反之。因此运营端的下架 / 更新 / 删除<b>也不需要</b>清缓存
-     * （此前那三处 {@code redisUtil.delete(session:detail:...)} 删的是从不存在的 Key，已移除）。</p>
-     *
      * @param sessionId 场次 ID
      * @param userId    当前用户 ID（可为 null，<b>暂未使用</b>）
      * @return 场次详情 VO
@@ -441,10 +433,8 @@ public class SessionServiceImpl implements SessionService {
                 sessionId, session.getSessionNo(), opsUserId);
     }
 
-    // ==================================================================================
-    //  私有辅助方法
-    // ==================================================================================
 
+    //  私有辅助方法
     /**
      * 校验更新时的时间字段关系。
      *
