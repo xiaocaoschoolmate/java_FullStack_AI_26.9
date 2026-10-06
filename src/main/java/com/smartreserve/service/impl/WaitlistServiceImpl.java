@@ -289,8 +289,10 @@ public class WaitlistServiceImpl implements WaitlistService {
      */
     @Override
     // 【这个方法在干嘛】库存释放后，从候补队列里递补出队首的人（核心的「递补」逻辑）。
-    //   ① 触发时机：订单取消 / 支付超时关闭 → 库存回补 → 调用本方法让排队第一的人拿到名额。
-    //   ② 为什么返回 Long：返回被递补的候补记录 id（没有可递补的人时返回 null），调用方据此发通知。
+    //   ① 触发时机：订单取消 / 支付超时关闭 / 退款 → 库存回补 → 调用本方法让排队第一的人拿到名额；
+    //      另一条触发路径是 WaitlistTimeoutTask —— 递补者超时未支付时，顺延给下一位。
+    //   ② 返回值是【userId】，不是候补记录 id —— Redis ZSet 的 member 存的就是 userId。
+    //      返回 null 表示无人可递补（队列为空，或库存已被别人抢走）。
     //   ③ 为什么必须加锁：多个线程同时递补同一条队首会造成「一票两人」，见下面的 tryLock。
     public Long promoteNext(Long sessionId, Long ticketTypeId, int quantity) {
         String lockKey = String.format(RedisKeyConstants.LOCK_WAITLIST_PROMOTE, sessionId, ticketTypeId);
