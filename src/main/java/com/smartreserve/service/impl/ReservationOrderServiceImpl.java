@@ -67,7 +67,7 @@ import java.util.concurrent.ThreadLocalRandom;
  *  ┌─ 异步链路（MQ 消费者，必须幂等）────────────────────────────────────┐
  *  │  handleOrderIssue()                                                 │
  *  │    ① 状态 CAS     0 CREATED → 10 PENDING_PAY  ← 幂等闸门              │
- *  │    ② DB 库存      locked_stock → sold_stock                         │
+ *  │    ② DB 库存      sold_stock +N（单阶段直接扣减）                    │
  *  │    ③ 生成票券     票号 + 二维码（uk_ticket_no 兜底幂等）              │
  *  │    ④ 写延时消息    15 分钟后触发超时取消                              │
  *  └─────────────────────────────────────────────────────────────────────┘
@@ -75,7 +75,7 @@ import java.util.concurrent.ThreadLocalRandom;
  *  ┌─ 支付链路 ──────────────────────────────────────────────────────────┐
  *  │  createPayment()        10 → 20，创建支付流水                        │
  *  │  mockPaySuccess()       模拟渠道回调                                 │
- *  │  handlePaymentCallback() 幂等 → 金额校验 → 20 → 30 PAID              │
+ *  │  └→ OrderPaymentService.handlePaymentCallback()  幂等 → 校验 → 30 PAID│
  *  └─────────────────────────────────────────────────────────────────────┘
  *                              ↓ 15 分钟未支付
  *  ┌─ 超时链路 ──────────────────────────────────────────────────────────┐
@@ -510,7 +510,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // ---------- ② DB 库存扣减（异步执行，不在同步热点路径上） ----------
-        // ⚠️ 这里用 deductStock 而非 confirmLockedToSold，是一个【刻意的设计取舍】：
+        // ⚠️ 这里直接扣 sold_stock（而非走「先 locked_stock++，出票时 locked→sold」），
+        //    是一个【刻意的设计取舍】：
         //
         //   方案A（两阶段：先 locked_stock++，出票时 locked→sold）：
         //     · 优点：locked_stock 能精确反映「Redis 已扣但 DB 未出票」的在途量，便于对账
@@ -524,8 +525,11 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         //        同步路径只碰 Redis，行锁竞争被转移到异步侧（可容忍）
         //     · 代价：locked_stock 恒为 0，失去了「在途量」这个观测指标
         //
-        //   本项目选 B。因为「抢票接口 RT」是高并发系统的第一优先级，
-        //   而对账可以改用「Redis 库存 vs DB 可用库存」的差异来间接观测在途量。
+        //   本项目选 B。因为「抢票接口 RT」是高并发系统的第一优先级。
+        //   ⚠️「失去在途量观测」的补偿（2026-10-05 补齐）：
+        //     StockReconcileTask 改为扫描「长时间停留在 0 已受理」的订单来发现出票堆积。
+        //     这比 locked_stock 更直接 —— locked_stock 只能给出一个数量，
+        //     而堆积订单能给出 orderNo / 用户 / 场次，直接指向要排查的对象。
         //
         // ⚠️ 条件 total_stock - sold_stock - locked_stock >= qty 仍然保留：
         //    它是「DB 侧防超卖的最后一道防线」——

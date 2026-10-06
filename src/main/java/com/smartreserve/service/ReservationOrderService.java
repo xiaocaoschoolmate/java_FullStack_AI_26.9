@@ -23,11 +23,11 @@ import com.smartreserve.mq.message.OrderTimeoutMessage;
  *
  *  【异步链路 · MQ 消费者】handleOrderIssue()
  *    ① 订单状态 CAS：0 CREATED → 10 PENDING_PAY
- *    ② DB 库存：locked_stock → sold_stock
+ *    ② DB 库存：sold_stock +N（单阶段直接扣减）
  *    ③ 生成票号，写 t_order_ticket
  *    ④ 发送 15 分钟延时消息
  *
- *  【同步链路 · 支付】handlePaymentCallback()
+ *  【同步链路 · 支付】OrderPaymentService.handlePaymentCallback()
  *    ① 支付流水唯一索引幂等
  *    ② 订单状态 CAS：10/20 → 30 PAID
  *

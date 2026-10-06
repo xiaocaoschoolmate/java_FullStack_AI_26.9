@@ -61,9 +61,11 @@ public class TicketType extends BaseEntity {
 
     /**
      * 预扣中库存。
-     * <p>用于对账：Redis 已预扣但 DB 尚未确认的数量。</p>
+     * <p>⚠️ 本项目实际采用<b>单阶段</b>库存流程（抢票只做 Redis 预扣，出票时直接扣
+     * {@code sold_stock}），未启用「预扣 → 出票」两阶段，因此该字段<b>恒为 0</b>，仅作预留。
+     * 详见 {@code TicketTypeMapper.deductStock} 的现状说明。</p>
      */
-    @Schema(description = "预扣中库存（对账用）")
+    @Schema(description = "预扣中库存（当前未启用，恒为 0）")
     private Integer lockedStock;
 
     /**

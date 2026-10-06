@@ -165,6 +165,43 @@ public interface ReservationOrderMapper extends BaseMapper<ReservationOrder> {
                                                @Param("limit") int limit);
 
     /**
+     * <b>扫描长时间停留在「已受理」的订单</b> —— 出票堆积检测。
+     *
+     * <p><b>为什么需要它</b>：抢票成功时订单落库为 {@code 0 已受理}，
+     * Redis 库存已预扣；随后由 Outbox 投递线程发出出票消息，
+     * 消费者把订单推进到 {@code 10 待支付} 并扣减 DB 库存。
+     * 正常情况下这是<b>秒级</b>完成的。</p>
+     *
+     * <p>若订单长期停留在 {@code 0}，说明<b>出票链路卡住了</b>
+     * （MQ 消息丢失、消费者持续异常、Outbox 重试耗尽等）——
+     * 表现为「Redis 库存被占用但订单没生成」，用户看到的是「有票却抢不到」。</p>
+     *
+     * <p><b>⚠️ 为什么不用 {@code t_ticket_type.locked_stock} 判断</b>：
+     * 该字段为「预扣 → 出票」两阶段流程设计，而本项目实际采用单阶段
+     * （出票时直接扣减），因此 {@code locked_stock} 恒为 0，用它判断会永远查不到异常。
+     * 改用订单状态判断，语义更直接，也不依赖已废弃的字段。</p>
+     *
+     * <p><b>索引</b>：{@code idx_status_expire(status, expire_time)} 提供 status 前缀；
+     * {@code status = 0} 的订单在正常情况下秒级流转，基数极小，回表过滤成本可忽略。</p>
+     *
+     * @param deadline 超时阈值（创建时间早于该值的订单视为堆积）
+     * @param limit    单批处理条数
+     * @return 堆积订单列表（仅含必要字段）
+     */
+    @Select("""
+            SELECT id, order_no, user_id, session_id, ticket_type_id, quantity,
+                   status, create_time
+            FROM t_reservation_order
+            WHERE status = 0
+              AND create_time < #{deadline}
+              AND deleted = 0
+            ORDER BY create_time ASC
+            LIMIT #{limit}
+            """)
+    List<ReservationOrder> selectStaleCreatedOrders(@Param("deadline") LocalDateTime deadline,
+                                                    @Param("limit") int limit);
+
+    /**
      * 统计某场次某状态下的订单数量。
      *
      * <p>⚠️ 该方法仅用于<b>小规模校验</b>（如限购额度对账）。

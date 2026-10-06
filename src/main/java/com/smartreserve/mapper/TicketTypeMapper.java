@@ -59,10 +59,14 @@ public interface TicketTypeMapper extends BaseMapper<TicketType> {
      *      线程B 执行时 sold_stock 已 +1，WHERE 条件不满足 → 影响行数 0 → 业务拒绝
      * </pre>
      *
-     * <p><b>为什么还要减 {@code locked_stock}</b>：
-     * {@code locked_stock} 表示「Redis 已预扣但 DB 尚未确认出票」的数量。
-     * 若不计入，会出现「Redis 已扣光但 DB 还有库存」的窗口期，
-     * 导致 DB 侧超卖。</p>
+     * <p><b>⚠️ 关于 {@code locked_stock}（现状说明）</b>：
+     * 该字段的语义是「Redis 已预扣但 DB 尚未确认出票」的数量，
+     * 原本为「预扣 → 出票」<b>两阶段流程</b>设计。
+     * <b>本项目实际采用单阶段</b>：抢票只做 Redis 预扣，出票时直接调用本方法扣减，
+     * 因此 {@code locked_stock} 恒为 0，WHERE 里的该项<b>当前恒真</b>。
+     * 保留它有两个理由：① 兼容可能存在的历史数据；
+     * ② 将来若要恢复两阶段流程，无需修改 SQL。
+     * 「预扣堆积」的检测已改由 {@code StockReconcileTask} 基于订单状态完成。</p>
      *
      * <p>⚠️ <b>该方法的调用时机</b>：在 MQ 消费者（异步出票）中调用，
      * <b>不在抢票接口的同步链路里</b>。抢票接口只做 Redis 预扣，
@@ -114,54 +118,6 @@ public interface TicketTypeMapper extends BaseMapper<TicketType> {
                       @Param("qty") int qty);
 
     /**
-     * <b>预扣中库存 +N</b> —— 抢票接口 Redis 预扣成功后调用。
-     *
-     * <p>用于让 DB 侧的 {@code locked_stock} 反映「Redis 已预扣但尚未出票」的数量，
-     * 使得「DB 可用库存」与「Redis 可用库存」在正常流程下保持同步。</p>
-     *
-     * @param ticketTypeId 票种 ID
-     * @param qty          预扣数量
-     * @return 影响行数
-     */
-    @Update("""
-            UPDATE t_ticket_type
-            SET locked_stock = locked_stock + #{qty},
-                version = version + 1,
-                update_time = NOW()
-            WHERE id = #{ticketTypeId}
-              AND deleted = 0
-            """)
-    int increaseLockedStock(@Param("ticketTypeId") Long ticketTypeId,
-                            @Param("qty") int qty);
-
-    /**
-     * <b>预扣转已售</b> —— 异步出票成功后调用。
-     *
-     * <p>把 {@code locked_stock} 转为 {@code sold_stock}：
-     * 预扣中的数量「落地」为真正卖出的数量。</p>
-     *
-     * <p>⚠️ 这个转换必须与 {@link #deductStock} 二选一：
-     * 本项目采用「先 {@code increaseLockedStock}，出票时把 locked 转 sold」的两阶段方式，
-     * 这样 DB 侧的库存变化与 Redis 侧完全对应，便于对账。</p>
-     *
-     * @param ticketTypeId 票种 ID
-     * @param qty          数量
-     * @return 影响行数
-     */
-    @Update("""
-            UPDATE t_ticket_type
-            SET locked_stock = locked_stock - #{qty},
-                sold_stock = sold_stock + #{qty},
-                version = version + 1,
-                update_time = NOW()
-            WHERE id = #{ticketTypeId}
-              AND locked_stock >= #{qty}
-              AND deleted = 0
-            """)
-    int confirmLockedToSold(@Param("ticketTypeId") Long ticketTypeId,
-                            @Param("qty") int qty);
-
-    /**
      * 查询某场次下所有上架票种（场次详情页用）。
      *
      * @param sessionId 场次 ID
@@ -176,21 +132,4 @@ public interface TicketTypeMapper extends BaseMapper<TicketType> {
             ORDER BY price_cent ASC
             """)
     List<TicketType> selectOnSaleBySessionId(@Param("sessionId") Long sessionId);
-
-    /**
-     * <b>库存对账查询</b>：找出「预扣中库存不为 0 且长时间未归零」的票种。
-     *
-     * <p>这些票种说明有出票任务失败堆积（MQ 消息丢失或消费失败），
-     * 需要人工介入。对账任务每天跑一次并告警。</p>
-     *
-     * @return 异常票种列表
-     */
-    @Select("""
-            SELECT *
-            FROM t_ticket_type
-            WHERE locked_stock > 0
-              AND update_time < DATE_SUB(NOW(), INTERVAL 30 MINUTE)
-              AND deleted = 0
-            """)
-    List<TicketType> selectStaleLockedStock();
 }

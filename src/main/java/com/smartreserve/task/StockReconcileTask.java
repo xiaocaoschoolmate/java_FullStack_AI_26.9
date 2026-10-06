@@ -2,7 +2,9 @@ package com.smartreserve.task;
 
 import com.smartreserve.common.constant.RedisKeyConstants;
 import com.smartreserve.common.util.RedisUtil;
+import com.smartreserve.entity.ReservationOrder;
 import com.smartreserve.entity.TicketType;
+import com.smartreserve.mapper.ReservationOrderMapper;
 import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
 import lombok.RequiredArgsConstructor;
@@ -10,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -25,9 +28,9 @@ import java.util.List;
  *   补偿失败）会导致长期不一致 —— 【本任务】负责发现并修复。
  *
  *   每 5 分钟执行一次：
- *     ① 校验「库存流水累计 == DB 已售库存」  ← 证明没有超卖
- *     ② 找出「locked_stock 长期不为 0」的票种 ← 说明有出票任务失败堆积
- *     ③ 告警并输出修复建议
+ *     ① 找出「长时间停留在 0 已受理」的订单 ← 说明出票链路堆积
+ *     ② 校验「库存流水累计 == DB 已售库存」  ← 证明没有超卖
+ *     ③ 告警并输出排查建议（只告警，不自动修复）
  * </pre>
  *
  * <p><b>【涉及的技术原理】</b></p>
@@ -44,12 +47,16 @@ import java.util.List;
  *   面试时能直接给出这条 SQL，是区分「真做过」和「背过题」的分水岭。
  *       </pre></li>
  *
- *   <li><b>为什么「locked_stock 长期不为 0」是异常信号</b>：
- *       {@code locked_stock} 表示「Redis 已预扣但 DB 尚未确认出票」的数量。
- *       正常情况下，出票是秒级完成的，所以这个值应该<b>快速归零</b>。
- *       若它持续大于 0，说明有出票任务失败堆积（MQ 消息丢失 / 消费者异常）
- *       —— <b>这是「库存被占用但订单没生成」的隐性故障</b>，
- *       用户看到的是「明明有票却抢不到」。</li>
+ *   <li><b>为什么「订单长期停留在 0 已受理」是异常信号</b>：
+ *       抢票成功时订单落库为 {@code 0 已受理}、Redis 库存已预扣，
+ *       随后由 Outbox 消息驱动出票，秒级即可推进到 {@code 10 待支付}。
+ *       若订单持续停留在 {@code 0}，说明<b>出票链路卡住了</b>
+ *       （MQ 消息丢失 / 消费者异常 / Outbox 重试耗尽）
+ *       —— <b>这是「库存被占用但订单没出票」的隐性故障</b>，
+ *       用户看到的是「明明有票却抢不到」。
+ *       <br>⚠️ 早期版本用 {@code t_ticket_type.locked_stock > 0} 判断，
+ *       但该字段为「预扣 → 出票」两阶段流程设计、本项目实际未启用（恒为 0），
+ *       导致这个告警<b>永远不会触发</b>；现已改为基于订单状态判断。</li>
  *
  *   <li><b>为什么只告警不自动修复</b>：
  *       库存是资金相关数据，<b>自动修复的风险大于收益</b> ——
@@ -112,6 +119,7 @@ public class StockReconcileTask {
 
     private final TicketTypeMapper ticketTypeMapper;
     private final StockFlowMapper stockFlowMapper;
+    private final ReservationOrderMapper reservationOrderMapper;
     private final RedisUtil redisUtil;
 
     /**
@@ -119,6 +127,12 @@ public class StockReconcileTask {
      * <p>⚠️ 每个票种要查一次流水 SUM，必须限制批量避免拖垮 DB。</p>
      */
     private static final int MAX_CHECK_COUNT = 100;
+
+    /**
+     * 「已受理」订单的堆积判定阈值（分钟）。
+     * <p>正常出票是秒级完成的，超过该阈值仍停留在 {@code 0 已受理} 即视为异常。</p>
+     */
+    private static final int STALE_ORDER_THRESHOLD_MINUTES = 30;
 
     /**
      * 执行库存对账（每 5 分钟一次）。
@@ -134,8 +148,8 @@ public class StockReconcileTask {
     public void reconcile() {
         log.info("[库存对账] 开始执行");
 
-        // ---------- ① 校验「预扣中库存长期不为 0」的异常票种 ----------
-        checkStaleLockedStock();
+        // ---------- ① 校验「长时间停留在已受理」的堆积订单 ----------
+        checkStaleCreatedOrders();
 
         // ---------- ② 校验「流水累计 vs DB 已售库存」 ----------
         checkFlowConsistency();
@@ -144,37 +158,43 @@ public class StockReconcileTask {
     }
 
     /**
-     * 检查「预扣中库存长期不为 0」的票种。
+     * 检查「长时间停留在 0 已受理」的堆积订单。
      *
-     * <p>⚠️ 这类票种说明有出票任务失败堆积 ——
-     * 表现为「库存被占用但订单没生成」，用户看到的是「有票却抢不到」。</p>
+     * <p>⚠️ 这类订单说明出票链路卡住了 ——
+     * 表现为「Redis 库存已被预扣但订单没出票」，用户看到的是「有票却抢不到」。</p>
+     *
+     * <p><b>为什么不用 {@code t_ticket_type.locked_stock} 判断</b>：
+     * 该字段为「预扣 → 出票」两阶段流程设计，而本项目实际采用单阶段
+     * （出票时直接扣减），因此它恒为 0，用它判断会永远查不到异常。
+     * 改用订单状态判断，语义更直接，也不依赖已废弃的字段。</p>
      */
-    private void checkStaleLockedStock() {
-        List<TicketType> staleList;
+    private void checkStaleCreatedOrders() {
+        List<ReservationOrder> staleOrders;
         try {
-            staleList = ticketTypeMapper.selectStaleLockedStock();
+            staleOrders = reservationOrderMapper.selectStaleCreatedOrders(
+                    LocalDateTime.now().minusMinutes(STALE_ORDER_THRESHOLD_MINUTES),
+                    MAX_CHECK_COUNT);
         } catch (Exception e) {
-            log.error("[库存对账] 查询异常预扣库存失败", e);
+            log.error("[库存对账] 查询堆积订单失败", e);
             return;
         }
 
-        if (staleList.isEmpty()) {
+        if (staleOrders.isEmpty()) {
             return;
         }
 
         // ⚠️ 这是 ERROR 级别 —— 需要人工介入排查
         //    常见原因：① MQ 消息丢失；② 消费者持续异常；
         //             ③ Outbox 投递重试耗尽（status=3）
-        log.error("[库存对账] 发现 {} 个票种的「预扣中库存」超过 30 分钟未归零，"
-                        + "说明有出票任务失败堆积，请检查 t_outbox_message 中 status=3 的记录",
-                staleList.size());
+        log.error("[库存对账] 发现 {} 笔订单停留在「已受理」超过 {} 分钟，"
+                        + "说明出票链路堆积，请检查 t_outbox_message 中 status=3 的记录",
+                staleOrders.size(), STALE_ORDER_THRESHOLD_MINUTES);
 
-        for (TicketType ticketType : staleList) {
-            log.error("[库存对账] 异常票种: ticketTypeId={}, name={}, "
-                            + "total={}, sold={}, locked={}, updateTime={}",
-                    ticketType.getId(), ticketType.getName(),
-                    ticketType.getTotalStock(), ticketType.getSoldStock(),
-                    ticketType.getLockedStock(), ticketType.getUpdateTime());
+        for (ReservationOrder order : staleOrders) {
+            log.error("[库存对账] 堆积订单: orderNo={}, userId={}, sessionId={}, "
+                            + "ticketTypeId={}, quantity={}, createTime={}",
+                    order.getOrderNo(), order.getUserId(), order.getSessionId(),
+                    order.getTicketTypeId(), order.getQuantity(), order.getCreateTime());
         }
     }
 
