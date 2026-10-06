@@ -313,4 +313,100 @@ public class SessionSaleTask {
             }
         }
     }
+
+    // ==================================================================================
+    //  库存键缺失的补预热（兜底）
+    // ==================================================================================
+
+    /**
+     * <b>修复「放票中但库存键缺失」的场次</b>（README 缺口 #15）。
+     *
+     * <p><b>【这个缺口为什么危险】</b>：
+     * 正常放票路径若预热失败会把状态回滚到「已发布」，所以不会留下
+     * 「放票中但没库存键」的场次。但以下情况会打破这个前提：</p>
+     * <ol>
+     *   <li>Redis 重启 / 数据丢失 —— 库存键没了，而场次状态还是 30；</li>
+     *   <li>运维手工把场次状态改成 30（联调时就发生过）；</li>
+     *   <li>预热成功但 TTL 被设得过短，提前过期。</li>
+     * </ol>
+     * <p>此时用户抢票会一直拿到 {@code STOCK_NOT_READY}，
+     * 且<b>永远不会自愈</b> —— 必须有人手工 {@code SET} 才能恢复。</p>
+     *
+     * <p><b>【为什么独立成任务、而不是塞进 {@link #scanAndGoOnSale}】</b>：
+     * 放票扫描是 10 秒一次（要抓住「到点放票」的时机），
+     * 而补预热只需 60 秒一次 —— 混在一起会让「查所有在售场次 + 逐个探活 Redis」
+     * 这个较重操作以 10 秒的频率白跑。</p>
+     */
+    @Scheduled(fixedDelay = 60_000L, initialDelay = 30_000L)
+    public void repairMissingPreheat() {
+        List<SessionInfo> sessions;
+        try {
+            sessions = sessionInfoMapper.selectOnSaleSessions(LocalDateTime.now());
+        } catch (Exception e) {
+            log.error("[库存补预热] 查询放票中场次失败", e);
+            return;
+        }
+        if (sessions.isEmpty()) {
+            return;
+        }
+
+        int repairedCount = 0;
+        for (SessionInfo session : sessions) {
+            try {
+                if (repairSessionPreheat(session)) {
+                    repairedCount++;
+                }
+            } catch (Exception e) {
+                // ⚠️ 单个场次失败不能影响其他场次
+                log.error("[库存补预热] 处理场次失败: sessionId={}", session.getId(), e);
+            }
+        }
+
+        if (repairedCount > 0) {
+            log.info("[库存补预热] 本轮修复 {} 个场次（共检查 {} 个）", repairedCount, sessions.size());
+        }
+    }
+
+    /**
+     * 检查单个场次的库存键，<b>只补写缺失的那些</b>。
+     *
+     * <p><b>⚠️ 为什么绝不能覆盖已存在的 Key</b>：
+     * 已存在的 Key 代表「活的库存」—— 它可能已经被扣减过（比如场次放了 100 张、卖了 30 张，
+     * Key 的值是 70）。若用 DB 的 {@code availableStock()} 覆盖写回，
+     * 会把卖掉的 30 张<b>「复活」成可售库存</b>，直接导致超卖。
+     * 所以这里逐个 {@code hasKey} 判断，只补「完全没有」的。</p>
+     *
+     * @param session 场次
+     * @return true 表示确实补写了至少一个 Key
+     */
+    private boolean repairSessionPreheat(SessionInfo session) {
+        List<TicketType> ticketTypes = ticketTypeMapper.selectOnSaleBySessionId(session.getId());
+        if (ticketTypes.isEmpty()) {
+            return false;
+        }
+
+        long ttlSeconds = calculateTtl(session);
+        boolean repairedAny = false;
+
+        for (TicketType ticketType : ticketTypes) {
+            String stockKey = String.format(RedisKeyConstants.STOCK_TICKET,
+                    session.getId(), ticketType.getId());
+
+            // ⚠️ 只补缺失的 —— 见方法注释里「绝不能覆盖」的说明
+            if (Boolean.TRUE.equals(redisUtil.hasKey(stockKey))) {
+                continue;
+            }
+
+            // 可用库存 = total - sold - locked（与正常预热口径一致）
+            int available = ticketType.availableStock();
+            redisUtil.setCounter(stockKey, available, ttlSeconds);
+            repairedAny = true;
+
+            // ⚠️ 用 WARN 级别：这属于「本不该发生」的状态，出现即说明有异常发生过，
+            //    值得在日志里被注意到，而不是悄悄修好了事。
+            log.warn("[库存补预热] 库存键缺失，已补写: sessionId={}, ticketTypeId={}, available={}",
+                    session.getId(), ticketType.getId(), available);
+        }
+        return repairedAny;
+    }
 }

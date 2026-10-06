@@ -2,10 +2,15 @@ package com.smartreserve.common.util;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +38,13 @@ import java.util.concurrent.TimeUnit;
 public class RedisUtil {
 
     private final RedisTemplate<String, Object> redisTemplate;
+
+    /**
+     * {@code SCAN} 每批返回的建议条数。
+     * <p>⚠️ 这只是<b>建议值</b>，Redis 实际每批返回多少不保证 ——
+     * 不能拿它当「一次扫描的总量上限」用。</p>
+     */
+    private static final long SCAN_BATCH_SIZE = 200;
 
     // ==================================================================================
     //  一、String 类型操作
@@ -244,6 +256,42 @@ public class RedisUtil {
      */
     public Long delete(Collection<String> keys) {
         return redisTemplate.delete(keys);
+    }
+
+    /**
+     * <b>按模式扫描 Key</b>（用 {@code SCAN}，<b>绝不用 {@code KEYS}</b>）。
+     *
+     * <p><b>⚠️ 为什么必须 {@code SCAN} 而不是 {@code KEYS}</b>：
+     * {@code KEYS pattern} 会一次性遍历整个 keyspace，
+     * 而 Redis 是<b>单线程</b>执行命令的 —— 几十万 Key 的实例上会卡住数秒，
+     * 期间所有业务请求全部排队。{@code SCAN} 是游标式渐进遍历，
+     * 每批只返回少量 Key，不会长时间阻塞。</p>
+     *
+     * <p><b>⚠️ 使用前先估算「扫出来的量级」</b>：
+     * 本方法把结果<b>全部收集到 List 后返回</b>，
+     * 适合「前缀明确、数量可控」的场景（如 {@code stock:*} 通常几千个）。
+     * 若要扫百万级 Key，应改成「边扫边处理」的回调式接口，避免 List 撑爆内存。</p>
+     *
+     * <p><b>⚠️ {@code SCAN} 不保证不重复返回</b>（rehash 期间可能重复），
+     * 调用方需能容忍重复 —— 对「删除孤儿 Key」这类幂等操作无影响。</p>
+     *
+     * @param pattern 匹配模式，如 {@code "stock:*"}
+     * @return 匹配到的 Key 列表（可能含重复项）
+     */
+    public List<String> scan(String pattern) {
+        return redisTemplate.execute((RedisCallback<List<String>>) connection -> {
+            List<String> keys = new ArrayList<>();
+            ScanOptions options = ScanOptions.scanOptions()
+                    .match(pattern)
+                    .count(SCAN_BATCH_SIZE)
+                    .build();
+            try (Cursor<byte[]> cursor = connection.scan(options)) {
+                while (cursor.hasNext()) {
+                    keys.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                }
+            }
+            return keys;
+        });
     }
 
     /**

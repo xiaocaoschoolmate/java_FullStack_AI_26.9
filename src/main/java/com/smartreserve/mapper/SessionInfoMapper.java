@@ -51,6 +51,34 @@ public interface SessionInfoMapper extends BaseMapper<SessionInfo> {
     List<SessionInfo> selectSessionsToGoOnSale(@Param("now") LocalDateTime now);
 
     /**
+     * <b>查询「放票中且尚未结束」的场次</b> —— 用于「库存键缺失时补预热」。
+     *
+     * <p><b>为什么需要这个查询</b>：
+     * 正常放票路径（{@code status=20 → 30}）若预热失败会把状态回滚，所以不会留下
+     * 「放票中但没库存键」的场次。但以下情况会打破这个前提：
+     * ① Redis 重启 / 数据丢失，库存键没了而场次状态还是 30；
+     * ② 运维手工把场次状态改成 30（联调时就发生过，见 README 缺口 #15）；
+     * ③ 预热成功但 TTL 被错误地设得过短，提前过期。
+     * 此时用户抢票会一直拿到 {@code STOCK_NOT_READY}，且<b>永远不会自愈</b>。</p>
+     *
+     * <p><b>⚠️ 为什么带 {@code sale_end_time > now}</b>：
+     * 已过停售时间的场次不需要库存（也没人会买），预热它纯属浪费 Redis 内存。</p>
+     *
+     * @param now 当前时间
+     * @return 放票中的场次列表
+     */
+    @Select("""
+            SELECT id, session_no, title, sale_start_time, sale_end_time, total_stock, per_user_limit
+            FROM t_session
+            WHERE status = 30
+              AND sale_end_time > #{now}
+              AND deleted = 0
+            ORDER BY sale_start_time ASC
+            LIMIT 100
+            """)
+    List<SessionInfo> selectOnSaleSessions(@Param("now") LocalDateTime now);
+
+    /**
      * <b>CAS 更新场次状态</b>。
      *
      * <p>⚠️ 用于「已发布 → 放票中」等状态流转，

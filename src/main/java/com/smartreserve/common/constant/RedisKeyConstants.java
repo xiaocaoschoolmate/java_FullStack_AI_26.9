@@ -80,6 +80,14 @@ public final class RedisKeyConstants {
     public static final String STOCK_TICKET = "stock:%d:%d";
 
     /**
+     * 票种库存 Key 的<b>扫描模式</b>（供 {@code SCAN} 使用）。
+     *
+     * <p>⚠️ 该模式会<b>同时匹配到 {@code stock:ready:{sessionId}}</b> 这类同前缀的 Key，
+     * 解析时必须校验第二段是否为纯数字，否则会把「预热标记」误当成库存 Key 处理。</p>
+     */
+    public static final String STOCK_TICKET_PATTERN = "stock:*";
+
+    /**
      * 库存预热完成标记。Key 模板：{@code stock:ready:{sessionId}}
      * <p><b>为什么需要</b>：放票瞬间若库存还没预热完，用户请求会打到 DB。
      * 该标记用于「库存未就绪则快速失败」，避免带病放票。</p>

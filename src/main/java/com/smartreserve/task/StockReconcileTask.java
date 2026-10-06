@@ -1,10 +1,13 @@
 package com.smartreserve.task;
 
 import com.smartreserve.common.constant.RedisKeyConstants;
+import com.smartreserve.common.enums.SessionStatus;
 import com.smartreserve.common.util.RedisUtil;
 import com.smartreserve.entity.ReservationOrder;
+import com.smartreserve.entity.SessionInfo;
 import com.smartreserve.entity.TicketType;
 import com.smartreserve.mapper.ReservationOrderMapper;
+import com.smartreserve.mapper.SessionInfoMapper;
 import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
 import lombok.RequiredArgsConstructor;
@@ -13,7 +16,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * 库存对账任务
@@ -120,6 +128,7 @@ public class StockReconcileTask {
     private final TicketTypeMapper ticketTypeMapper;
     private final StockFlowMapper stockFlowMapper;
     private final ReservationOrderMapper reservationOrderMapper;
+    private final SessionInfoMapper sessionInfoMapper;
     private final RedisUtil redisUtil;
 
     /**
@@ -274,12 +283,102 @@ public class StockReconcileTask {
     //      实际依赖 key 的 TTL 自然过期（注释里也写明了这一点，属于诚实标注而非假装实现）。
     @Scheduled(fixedDelay = 3600_000L, initialDelay = 300_000L)
     public void cleanOrphanStockKeys() {
-        // TODO(W2): 实现孤儿 Key 扫描
-        //   实现思路：用 SCAN 遍历 stock:* 前缀的 Key（⚠️ 绝不能用 KEYS 命令，
-        //             它会阻塞整个 Redis 实例），逐个校验对应场次是否已结束，
-        //             已结束的主动删除。
-        //   本项目暂不实现 —— 因为库存 Key 有 TTL，会自然过期，
-        //   孤儿 Key 的存在时间不会超过「停售时间 + 1 小时」。
-        log.debug("[库存对账] 孤儿库存 Key 清理（依赖 TTL 自然过期，暂未实现主动扫描）");
+        // ---------- ① SCAN 收集所有 stock:* Key（⚠️ 绝不能用 KEYS） ----------
+        List<String> stockKeys;
+        try {
+            stockKeys = redisUtil.scan(RedisKeyConstants.STOCK_TICKET_PATTERN);
+        } catch (Exception e) {
+            log.error("[库存对账] 扫描库存 Key 失败", e);
+            return;
+        }
+        if (stockKeys.isEmpty()) {
+            return;
+        }
+
+        // ---------- ② 按 sessionId 分组 ----------
+        // ⚠️ 必须校验第二段是纯数字：stock:ready:{sessionId} 同样匹配 stock:* 前缀，
+        //    但它不是库存 Key —— 误删会让「库存未就绪」的判断失效。
+        Map<Long, List<String>> keysBySession = new HashMap<>();
+        for (String key : stockKeys) {
+            Long sessionId = parseSessionId(key);
+            if (sessionId != null) {
+                keysBySession.computeIfAbsent(sessionId, k -> new ArrayList<>()).add(key);
+            }
+        }
+        if (keysBySession.isEmpty()) {
+            return;
+        }
+
+        // ---------- ③ 批量查场次（一次 IN 查询，避免 N+1） ----------
+        List<SessionInfo> sessions = sessionInfoMapper.selectBatchIds(keysBySession.keySet());
+        Map<Long, SessionInfo> sessionMap = sessions.stream()
+                .collect(Collectors.toMap(SessionInfo::getId, Function.identity()));
+
+        // ---------- ④ 判定孤儿 ----------
+        LocalDateTime now = LocalDateTime.now();
+        List<String> orphanKeys = new ArrayList<>();
+        for (Map.Entry<Long, List<String>> entry : keysBySession.entrySet()) {
+            if (isOrphan(sessionMap.get(entry.getKey()), now)) {
+                orphanKeys.addAll(entry.getValue());
+            }
+        }
+
+        if (orphanKeys.isEmpty()) {
+            log.debug("[库存对账] 未发现孤儿库存 Key（共扫描 {} 个）", stockKeys.size());
+            return;
+        }
+
+        // ---------- ⑤ 批量删除 ----------
+        try {
+            Long deleted = redisUtil.delete(orphanKeys);
+            log.info("[库存对账] 清理孤儿库存 Key：扫描 {} 个，删除 {} 个", stockKeys.size(), deleted);
+        } catch (Exception e) {
+            log.error("[库存对账] 删除孤儿库存 Key 失败: count={}", orphanKeys.size(), e);
+        }
+    }
+
+    /**
+     * 从 {@code stock:{sessionId}:{ticketTypeId}} 中解析出场次 ID。
+     *
+     * @param key 库存 Key
+     * @return 场次 ID；格式不符时返回 null（如 {@code stock:ready:1}）
+     */
+    private Long parseSessionId(String key) {
+        String[] parts = key.split(":");
+        if (parts.length != 3) {
+            return null;
+        }
+        try {
+            return Long.valueOf(parts[1]);
+        } catch (NumberFormatException e) {
+            // stock:ready:{sessionId} 会走到这里 —— 属于正常跳过，不是异常
+            return null;
+        }
+    }
+
+    /**
+     * 判断一个场次的库存 Key 是否已成为孤儿。
+     *
+     * <p>⚠️ <b>为什么这里可以「自动删除」，而库存对账只报警不修复</b>：
+     * 删除孤儿 Key 是<b>幂等且可自愈</b>的操作 —— 它本来就是缓存垃圾
+     * （TTL 到期也会消失），删错了最坏结果是「库存未预热」，
+     * 由 {@code SessionSaleTask} 的补预热逻辑兜回。
+     * 而库存数值（{@code sold_stock}）的修复涉及「以哪边为准」的业务判断，必须人工介入。</p>
+     *
+     * @param session 场次实体（null 表示场次已被删除）
+     * @param now     当前时间
+     * @return true 表示应清理
+     */
+    private boolean isOrphan(SessionInfo session, LocalDateTime now) {
+        if (session == null) {
+            // 场次被物理删除 → Key 一定是孤儿
+            return true;
+        }
+        SessionStatus status = SessionStatus.ofNullable(session.getStatus());
+        if (status == SessionStatus.FINISHED || status == SessionStatus.OFFLINE) {
+            return true;
+        }
+        // 已过停售时间 —— TTL 本应到期，此处兜底「TTL 计算异常 / 被人为延长」的情况
+        return session.getSaleEndTime() != null && now.isAfter(session.getSaleEndTime());
     }
 }
