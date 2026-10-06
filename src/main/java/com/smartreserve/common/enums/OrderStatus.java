@@ -93,6 +93,9 @@ public enum OrderStatus {
             CREATED, EnumSet.of(PENDING_PAY, EXCEPTION),
 
             // 10 待支付：发起支付 → 支付中；用户取消 → 已取消；超时 → 超时关闭
+            // ⚠️ 不含 PAID：业务上必须先经过「支付中(20)」。
+            //    （ReservationOrderMapper.updateStatusForPaidCas 的条件是 status IN (10,20)，
+            //      其中的 10 是防御性冗余 —— 见 OrderPaymentServiceImpl 的说明）
             PENDING_PAY, EnumSet.of(PAYING, CANCELLED, TIMEOUT_CLOSED),
 
             // 20 支付中：回调成功 → 已支付；回调失败 → 退回待支付（倒计时不重置）
@@ -201,6 +204,27 @@ public enum OrderStatus {
             return false;
         }
         return ALLOWED_TRANSITIONS.getOrDefault(this, Collections.emptySet()).contains(target);
+    }
+
+    /**
+     * 校验「源状态集合 → 目标状态」是否合法（任一源状态允许即可），非法则抛异常。
+     *
+     * <p><b>用于「源状态不确定」的场景</b>，典型如支付回调：
+     * 它的 SQL 条件是 {@code status IN (10, 20)} ——
+     * 因为渠道回调可能比「订单置为支付中（20）」这一步更快到达，
+     * 此时订单还停在「待支付（10）」。</p>
+     *
+     * @param fromStatuses 可能的源状态集合
+     * @param target       目标状态
+     * @throws BizException 集合中没有任何状态允许流转到目标时抛出
+     */
+    public static void checkAnyTransferTo(Set<OrderStatus> fromStatuses, OrderStatus target) {
+        boolean allowed = fromStatuses.stream().anyMatch(s -> s.canTransferTo(target));
+        if (!allowed) {
+            throw new BizException(ResultCode.ORDER_STATUS_TRANSFER_DENIED,
+                    String.format("订单状态不允许从 %s 流转到 [%s]",
+                            fromStatuses, target.getDesc()));
+        }
     }
 
     /**

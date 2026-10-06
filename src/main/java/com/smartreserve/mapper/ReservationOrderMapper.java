@@ -109,9 +109,10 @@ public interface ReservationOrderMapper extends BaseMapper<ReservationOrder> {
     /**
      * <b>支付成功回调的 CAS 更新</b>。
      *
-     * <p>⚠️ 条件里用 {@code status IN (10, 20)} 而不是单一状态：
-     * 支付渠道的回调可能比「订单置为支付中（20）」这一步更快到达，
-     * 此时订单还是「待支付（10）」。若只允许从 20 流转，会漏掉这类回调。</p>
+     * <p>⚠️ 条件里用 {@code status IN (10, 20)} 而不是单一状态 20。
+     * <b>其中的 10 是防御性冗余</b>：{@code createPayment} 中「CAS 10→20」与
+     * 「插入支付流水」在<b>同一事务</b>内，因此回调能查到流水时订单必然已是 20，
+     * 10 实际不会命中。保留它是为了兜住「数据被人工改回 10」这类异常场景。</p>
      *
      * @param orderId   订单 ID
      * @param toStatus  目标状态（通常是 30 已支付）

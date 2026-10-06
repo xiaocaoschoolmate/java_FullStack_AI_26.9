@@ -69,8 +69,12 @@ import com.smartreserve.mq.message.OrderTimeoutMessage;
  *   <li><b>「同步接口不做重活」是高并发系统的第一原则</b>。
  *       所有能异步化的都异步化，同步链路只保留「必须立刻给用户答复」的部分。</li>
  *   <li><b>状态机的收敛点</b>：所有状态变更都必须经过
- *       {@code OrderStatus.canTransferTo()} 校验 + SQL 的 CAS 更新，
- *       不允许在别处直接 {@code updateById} 改 status。</li>
+ *       {@code OrderStatus.checkTransferTo()} 白名单校验 + SQL 的 CAS 更新，
+ *       不允许在别处直接 {@code updateById} 改 status。
+ *       <br>① <b>白名单管「方向对不对」</b>（10 → 50 是否合法），
+ *       <b>CAS 管「并发对不对」</b>（此刻订单还是 10 吗）；
+ *       ② 两者是<b>互补</b>而非重复 —— 只有 CAS 时，
+ *       误写的非法流转（如 40 已核销 → 10 待支付）会照样执行成功并产生脏数据。</li>
  * </ul>
  *
  * @author smart-reserve

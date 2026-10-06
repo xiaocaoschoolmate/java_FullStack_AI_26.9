@@ -345,7 +345,11 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                     "当前状态（" + order.status().getDesc() + "）不可取消");
         }
 
-        // ---------- ① 状态 CAS（幂等闸门）----------
+        // ---------- ① 白名单校验 + 状态 CAS（幂等闸门）----------
+        // 【为什么两步都要】白名单管「方向对不对」（10 → 50 是否合法），
+        //   CAS 管「并发对不对」（此刻订单还是 10 吗）。缺任何一个都有漏洞：
+        //   只有 CAS 时，若某处误写成非法流转（如 40 已核销 → 10 待支付），SQL 照样执行成功。
+        OrderStatus.PENDING_PAY.checkTransferTo(OrderStatus.CANCELLED);
         int rows = reservationOrderMapper.updateStatusWithCancelCas(
                 order.getId(),
                 OrderStatus.PENDING_PAY.getCode(),
@@ -419,6 +423,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
             //    用户永远拿不到可用票券。这与本行注释声明的「直接置为已支付」不一致。
             //    修复方式：在 10→20 的 CAS 之后，直接复用支付回调的 CAS（条件 status IN (10,20)，
             //    见 ReservationOrderMapper.updateStatusForPaidCas），把订单推到 30 已支付。
+            // 白名单校验：上面刚完成 10 → 20 的 CAS，此处源状态确定为「支付中」
+            OrderStatus.PAYING.checkTransferTo(OrderStatus.PAID);
             int paidRows = reservationOrderMapper.updateStatusForPaidCas(
                     order.getId(), OrderStatus.PAID.getCode(), LocalDateTime.now());
             if (paidRows == 0) {
@@ -499,7 +505,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     //   ② 幂等靠「状态 CAS（0→10）+ 票券 uk_ticket_no 唯一索引」双重保证：MQ 重复投递不会重复出票；
     //   ③ 出票时才做两件事：扣数据库 sold_stock（DB 条件更新是防超卖第二层），以及计算 15 分钟后过期时间。
     public void handleOrderIssue(OrderIssueMessage message) {
-        // ---------- ① 订单状态 CAS：0 CREATED → 10 PENDING_PAY（幂等闸门） ----------
+        // ---------- ① 白名单校验 + 订单状态 CAS：0 CREATED → 10 PENDING_PAY（幂等闸门） ----------
+        OrderStatus.CREATED.checkTransferTo(OrderStatus.PENDING_PAY);
         int rows = reservationOrderMapper.updateStatusCas(
                 message.getOrderId(),
                 OrderStatus.CREATED.getCode(),
@@ -541,6 +548,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
             // 数据不一致 → 置为异常订单，等待人工介入（不能静默失败）
             log.error("[出票] DB 库存不足，Redis 与 DB 可能不一致: orderNo={}, ticketTypeId={}, quantity={}",
                     message.getOrderNo(), message.getTicketTypeId(), message.getQuantity());
+            // 白名单校验：出票中途失败 → 转入异常，等待人工介入
+            OrderStatus.PENDING_PAY.checkTransferTo(OrderStatus.EXCEPTION);
             reservationOrderMapper.updateStatusCas(
                     message.getOrderId(),
                     OrderStatus.PENDING_PAY.getCode(),
@@ -587,7 +596,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void handleOrderTimeout(OrderTimeoutMessage message) {
-        // ---------- ① 状态 CAS：10 PENDING_PAY → 60 TIMEOUT_CLOSED（幂等闸门） ----------
+        // ---------- ① 白名单校验 + 状态 CAS：10 PENDING_PAY → 60 TIMEOUT_CLOSED（幂等闸门） ----------
+        OrderStatus.PENDING_PAY.checkTransferTo(OrderStatus.TIMEOUT_CLOSED);
         int rows = reservationOrderMapper.updateStatusWithCancelCas(
                 message.getOrderId(),
                 OrderStatus.PENDING_PAY.getCode(),
