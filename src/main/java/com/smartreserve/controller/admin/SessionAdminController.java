@@ -79,8 +79,8 @@ public class SessionAdminController {
     public Result<SessionVO> getSessionDetail(@Parameter(description = "场次ID", required = true)
                                                   @PathVariable Long sessionId) {
 
-        // 运营端不判断限购额度，userId 传 null
-        SessionVO detail = sessionService.getSessionDetail(sessionId, null);
+        // 详情判断与用户无关（canReserve 只看场次状态/时间/余票），故无需传 userId
+        SessionVO detail = sessionService.getSessionDetail(sessionId);
         return Result.ok(detail);
     }
 

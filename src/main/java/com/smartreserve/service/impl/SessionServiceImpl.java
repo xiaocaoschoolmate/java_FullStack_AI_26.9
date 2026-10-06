@@ -92,14 +92,13 @@ public class SessionServiceImpl implements SessionService {
      * 查询场次详情（含票种与实时库存）
      *
      * @param sessionId 场次 ID
-     * @param userId    当前用户 ID（可为 null，<b>暂未使用</b>）
      * @return 场次详情 VO
      */
     @Override
     @Transactional(readOnly = true)
     // 场次详情（含票种列表与实时余票），是用户下单前看的那一页  游客
     //  余票取的是 Redis ——Redis 是「预扣后的真实可售量」，DB 是异步实扣、会滞后
-    public SessionVO getSessionDetail(Long sessionId, Long userId) {
+    public SessionVO getSessionDetail(Long sessionId) {
         // 参数校验：查询不存在的场次应返回明确的业务错误，而不是空对象
         SessionInfo session = BizException.notNull(
                 sessionInfoMapper.selectById(sessionId),

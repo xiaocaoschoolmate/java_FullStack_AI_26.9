@@ -30,11 +30,15 @@ public interface SessionService {
     /**
      * 查询场次详情（含票种与实时库存）。
      *
+     * <p>⚠️ <b>不含 {@code userId}</b>：{@code canReserve} 的判断只依赖
+     * 「场次状态 + 售卖时间窗口 + 余票」三个条件，<b>与具体用户无关</b>；
+     * 限购校验发生在下单链路（{@code submitReservation}），不在详情页。
+     * 早期版本这里有个恒为 null 的 {@code userId} 死参数，已移除。</p>
+     *
      * @param sessionId 场次 ID
-     * @param userId    当前用户 ID（用于判断限购额度，可为 null 表示未登录）
      * @return 场次详情 VO
      */
-    SessionVO getSessionDetail(Long sessionId, Long userId);
+    SessionVO getSessionDetail(Long sessionId);
 
     /**
      * 创建场次（运营端）。

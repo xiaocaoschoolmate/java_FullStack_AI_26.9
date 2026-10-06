@@ -1,6 +1,5 @@
 package com.smartreserve.controller.client;
 
-import com.smartreserve.common.context.UserContext;
 import com.smartreserve.common.result.PageResult;
 import com.smartreserve.common.result.Result;
 import com.smartreserve.dto.common.PageQuery;
@@ -76,9 +75,9 @@ public class SessionController {
             @Parameter(description = "场次ID", required = true)
             @PathVariable Long sessionId) {
 
-        Long currentUserId = UserContext.getUserId();
-
-        SessionVO detail = sessionService.getSessionDetail(sessionId, currentUserId);
+        // ⚠️ 不需要取 UserContext.getUserId()：canReserve 只依赖场次状态/时间/余票，
+        //    与用户无关（限购校验在下单链路）。原 userId 参数是死参数，已移除。
+        SessionVO detail = sessionService.getSessionDetail(sessionId);
         return Result.ok(detail);
     }
 }
