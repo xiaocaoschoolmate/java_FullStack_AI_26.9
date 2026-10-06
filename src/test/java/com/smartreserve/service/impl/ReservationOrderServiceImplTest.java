@@ -18,6 +18,7 @@ import com.smartreserve.mapper.PaymentRecordMapper;
 import com.smartreserve.mapper.ReservationOrderMapper;
 import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
+import com.smartreserve.service.OrderPaymentService;
 import com.smartreserve.service.OrderPersistenceService;
 import com.smartreserve.service.SessionService;
 import com.smartreserve.service.WaitlistService;
@@ -88,6 +89,8 @@ class ReservationOrderServiceImplTest {
     @Mock
     private OrderPersistenceService orderPersistenceService;
     @Mock
+    private OrderPaymentService orderPaymentService;
+    @Mock
     private RedisUtil redisUtil;
 
     private ReservationOrderServiceImpl service;
@@ -105,6 +108,7 @@ class ReservationOrderServiceImplTest {
                 sessionService,
                 waitlistService,
                 orderPersistenceService,
+                orderPaymentService,
                 redisUtil,
                 new ReservationProperties(),
                 new ObjectMapper());

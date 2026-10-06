@@ -301,7 +301,7 @@ public class ReservationController {
      * 否则任何人都能「免费」把订单改成已支付。</p>
      *
      * <p><b>为什么模拟支付的技术价值与真实对接等价</b>：
-     * 它走的是<b>完全相同</b>的代码路径（{@code handlePaymentCallback}），
+     * 它走的是<b>完全相同</b>的代码路径（{@code OrderPaymentService#handlePaymentCallback}），
      * 覆盖了「幂等、金额校验、状态流转」三个核心技术点。
      * 真实对接只是多一个「验签」步骤。</p>
      *
@@ -314,7 +314,7 @@ public class ReservationController {
     // 【这个接口在干嘛】模拟支付渠道的回调（学习项目专用）。
     //   ① ⚠️ 生产环境必须关闭：它由配置项 biz.reservation.mock-payment-enabled 控制，
     //      否则任何人都能调用它「免费」把订单改成已支付；
-    //   ② 它的技术价值在于：最终调用的是与真实回调【完全相同】的 handlePaymentCallback，
+    //   ② 它的技术价值在于：最终调用的是与真实回调【完全相同】的 OrderPaymentService.handlePaymentCallback，
     //      所以幂等、金额校验、状态流转这些关键逻辑都被真实覆盖了，模拟的只是「渠道验签」那一步。
     @PostMapping("/mock-pay/{outTradeNo}")
     public Result<Void> mockPaySuccess(

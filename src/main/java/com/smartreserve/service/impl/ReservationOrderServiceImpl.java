@@ -32,6 +32,7 @@ import com.smartreserve.mapper.StockFlowMapper;
 import com.smartreserve.mapper.TicketTypeMapper;
 import com.smartreserve.mq.message.OrderIssueMessage;
 import com.smartreserve.mq.message.OrderTimeoutMessage;
+import com.smartreserve.service.OrderPaymentService;
 import com.smartreserve.service.OrderPersistenceService;
 import com.smartreserve.service.ReservationOrderService;
 import com.smartreserve.service.SessionService;
@@ -179,6 +180,9 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     private final SessionService sessionService;
     private final WaitlistService waitlistService;
     private final OrderPersistenceService orderPersistenceService;
+    // 【这个依赖在干嘛】支付回调处理。必须通过注入的 Bean 跨类调用（而非同类内部方法），
+    //   否则 AOP 代理不在场，@Transactional 会静默失效 —— 详见 OrderPaymentService 类注释。
+    private final OrderPaymentService orderPaymentService;
     private final RedisUtil redisUtil;
     private final ReservationProperties reservationProperties;
     private final ObjectMapper objectMapper;
@@ -467,92 +471,14 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // 复用真实回调的处理逻辑 —— 保证两条路径的代码完全一致
-        handlePaymentCallback(outTradeNo,
+        // 【为什么是跨类调用】同类内部调用（this.xxx()）会绕过 AOP 代理，
+        //   使 @Transactional 静默失效。因此 handlePaymentCallback 被抽到
+        //   独立的 OrderPaymentService 中，这里通过注入的 Bean 调用（详见该类注释）。
+        orderPaymentService.handlePaymentCallback(outTradeNo,
                 "MOCK_" + System.currentTimeMillis(),
                 record.getAmountCent(),
                 "{\"mock\":true,\"outTradeNo\":\"" + outTradeNo + "\"}");
         return true;
-    }
-
-    /**
-     * 处理支付回调（渠道通知）。
-     *
-     * <p><b>⚠️ 幂等的两层保证</b>：</p>
-     * <ol>
-     *   <li><b>流水状态 CAS</b>：{@code markPaidCas} 的条件是 {@code status = 0 待支付}，
-     *       重复回调时影响行数为 0 → 说明已处理过 → 直接返回成功</li>
-     *   <li><b>订单状态 CAS</b>：{@code WHERE status IN (10, 20)}，
-     *       重复时影响行数为 0 → 不重复执行发通知等副作用</li>
-     * </ol>
-     * <p>⚠️ <b>为什么条件里要包含 status=10</b>：
-     * 渠道回调可能比「订单置为支付中（20）」这一步更快到达，
-     * 此时订单还是「待支付（10）」。若只允许从 20 流转，会漏掉这类回调。</p>
-     *
-     * <p>⚠️ <b>本方法的 {@code @Transactional} 实际不生效</b>：唯一调用方是同类内部的
-     * {@code mockPaySuccess}（{@code this.} 调用绕过 AOP 代理），事务由调用方提供，当前行为正确。
-     * 但若删掉 {@code mockPaySuccess} 上的注解，本方法会<b>静默失去事务</b>（不报错、不回滚）。
-     * 彻底修复方式见 {@code OrderPersistenceService}：抽成独立类走代理调用。</p>
-     *
-     * @param outTradeNo     我方支付单号
-     * @param channelTradeNo 渠道流水号
-     * @param amountCent     渠道返回金额（<b>必须校验</b>）
-     * @param rawNotify      原始回调报文
-     */
-    @Override
-    // ⚠️ 本注解不生效 —— 唯一调用方是同类内部的 mockPaySuccess（this. 调用绕过 AOP 代理）。
-    //    事务实际由 mockPaySuccess 提供；若删掉那边的注解，这里会静默失去事务（详见上方 javadoc）。
-    @Transactional(rollbackFor = Exception.class)
-    public void handlePaymentCallback(String outTradeNo, String channelTradeNo,
-                                      Integer amountCent, String rawNotify) {
-        // ---------- ① 查支付流水 ----------
-        PaymentRecord record = BizException.notNull(
-                paymentRecordMapper.selectByOutTradeNo(outTradeNo),
-                ResultCode.PAYMENT_NOT_FOUND);
-
-        // ---------- ② 金额校验（⚠️ 防篡改，绝不能省） ----------
-        // 若不校验，攻击者可以伪造「付 1 分钱」的回调来把 5000 分的订单改成已支付
-        if (amountCent != null && !amountCent.equals(record.getAmountCent())) {
-            log.error("[支付回调] 金额不一致！拒绝处理: outTradeNo={}, 渠道={}, 订单={}",
-                    outTradeNo, amountCent, record.getAmountCent());
-            throw new BizException(ResultCode.PAYMENT_AMOUNT_MISMATCH);
-        }
-
-        // ---------- ③ 流水状态 CAS（第一层幂等） ----------
-        // 【这行代码在干嘛】支付流水的 CAS 更新（待支付 → 成功），是回调幂等的【第一层】。
-    //   ① 影响行数为 0 说明这条流水已经被处理过 → 直接 return，不重复执行后续逻辑；
-    //   ② 为什么能这样判断：SQL 条件是 WHERE out_trade_no=? AND status=0，只有第一次能把 0 改成 1；
-    //   ③ 之后的订单状态 CAS 是【第二层】幂等 —— 即使流水这层被绕过，订单也不会被重复流转。
-        int flowRows = paymentRecordMapper.markPaidCas(outTradeNo, channelTradeNo, rawNotify);
-        if (flowRows == 0) {
-            // 已被处理过（重复回调）→ 直接返回，不重复执行后续逻辑
-            log.info("[支付回调] 重复回调，已忽略: outTradeNo={}", outTradeNo);
-            return;
-        }
-
-        // ---------- ④ 订单状态 CAS（第二层幂等） ----------
-        // ⚠️ 条件里用 status IN (10, 20) 而不是单一状态：
-        //    渠道回调可能比「订单置为支付中（20）」这一步更快到达，
-        //    此时订单还是「待支付（10）」。若只允许从 20 流转，会漏掉这类回调。
-        Long orderId = findOrderIdByNo(record.getOrderNo());
-        if (orderId == null) {
-            log.error("[支付回调] 找不到对应订单: orderNo={}", record.getOrderNo());
-            throw new BizException(ResultCode.ORDER_NOT_FOUND);
-        }
-        // 【这行代码在干嘛】订单状态 CAS：把订单推进到「已支付」，并写入支付时间。
-    //   ① ⚠️ 条件用的是 status IN (10, 20) 而不是单一状态：渠道回调可能比「订单置为支付中」这一步更快到达，
-    //      此时订单还是 10；只允许 20 会漏掉这类回调，导致用户付了钱订单却没变成已支付。
-    //   ② 影响行数为 0 就退出（说明已被其他流程处理）—— 这是幂等的第二道闸门。
-        int orderRows = reservationOrderMapper.updateStatusForPaidCas(
-                orderId, OrderStatus.PAID.getCode(), LocalDateTime.now());
-        if (orderRows == 0) {
-            log.warn("[支付回调] 订单状态 CAS 失败，可能已被其他流程处理: orderNo={}", record.getOrderNo());
-            return;
-        }
-
-        // ---------- ⑤ 副作用：发通知、更新统计 ----------
-        // TODO(W3): 接入站内信 / 短信通知
-        log.info("[支付成功] outTradeNo={}, orderNo={}, amountCent={}",
-                outTradeNo, record.getOrderNo(), record.getAmountCent());
     }
 
     // ==================================================================================
@@ -1057,20 +983,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                         Wrappers.<ReservationOrder>lambdaQuery()
                                 .eq(ReservationOrder::getOrderNo, orderNo)),
                 ResultCode.ORDER_NOT_FOUND);
-    }
-
-    /**
-     * 按订单号查订单 ID。
-     *
-     * @param orderNo 订单号
-     * @return 订单 ID，不存在时返回 null
-     */
-    private Long findOrderIdByNo(String orderNo) {
-        ReservationOrder order = reservationOrderMapper.selectOne(
-                Wrappers.<ReservationOrder>lambdaQuery()
-                        .select(ReservationOrder::getId)
-                        .eq(ReservationOrder::getOrderNo, orderNo));
-        return order == null ? null : order.getId();
     }
 
     /**

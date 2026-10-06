@@ -56,7 +56,7 @@ import com.smartreserve.mq.message.OrderTimeoutMessage;
  *   <tr><td>{@code handleOrderIssue}</td>
  *       <td>订单状态 CAS + {@code uk_ticket_no}</td>
  *       <td>MQ 至少一次投递，可能重复消费</td></tr>
- *   <tr><td>{@code handlePaymentCallback}</td>
+ *   <tr><td>{@code OrderPaymentService.handlePaymentCallback}</td>
  *       <td>{@code uk_out_trade_no} + 流水状态 CAS</td>
  *       <td>支付渠道会重复推送回调（最多 8 次）</td></tr>
  *   <tr><td>{@code handleOrderTimeout}</td>
@@ -117,26 +117,13 @@ public interface ReservationOrderService {
     String createPayment(Long userId, String orderNo, Integer channel);
 
     /**
-     * 处理支付回调（渠道通知）。
-     *
-     * <p>⚠️ 必须幂等：渠道会重复推送，靠 {@code uk_out_trade_no} 唯一索引拦截。</p>
-     *
-     * @param outTradeNo     我方支付单号
-     * @param channelTradeNo 渠道流水号
-     * @param amountCent     渠道返回金额（必须与订单金额校验）
-     * @param rawNotify      原始回调报文
-     */
-    void handlePaymentCallback(String outTradeNo, String channelTradeNo,
-                               Integer amountCent, String rawNotify);
-
-    /**
      * 模拟支付成功（学习项目专用）。
      *
      * <p><b>⚠️ 生产环境必须通过 {@code biz.reservation.mock-payment-enabled=false} 关闭</b>，
      * 否则任何人都能调用它把订单「免费」改成已支付。</p>
      *
      * <p><b>为什么模拟支付的技术价值与真实对接等价</b>：
-     * 它走的是<b>完全相同</b>的代码路径（{@link #handlePaymentCallback}），
+     * 它走的是<b>完全相同</b>的代码路径（{@link OrderPaymentService#handlePaymentCallback}），
      * 覆盖了「幂等、金额校验、状态流转」三个核心技术点。
      * 真实对接只是多了一个「验签」步骤，不影响对链路的理解。</p>
      *
