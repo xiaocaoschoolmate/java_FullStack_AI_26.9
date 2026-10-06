@@ -83,6 +83,8 @@ public class SessionServiceImpl implements SessionService {
         if (voPage.getRecords() != null) {
             for (SessionVO vo : voPage.getRecords()) {
                 fillRemainingStock(vo);
+                // ⚠️ 必须在 fillRemainingStock 之后调用 —— 本方法依赖 VO 里已填好的余票
+                judgeReservable(vo);
             }
         }
         return voPage;
@@ -125,8 +127,8 @@ public class SessionServiceImpl implements SessionService {
                 .sum();
         vo.setRemainingStock(totalRemaining);
 
-        // 判断当前用户是否可预约（服务端综合判断，前端只负责展示）
-        judgeReservable(vo, session, totalRemaining);
+        // 判断是否可预约（服务端综合判断，前端只负责展示）
+        judgeReservable(vo);
         return vo;
     }
 
@@ -560,23 +562,26 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 判断当前用户是否可以预约该场次。
+     * 判断该场次「现在能不能预约」，并把结论与原因写回 VO。
      *
      * <p><b>为什么这个判断必须在服务端做</b>：
-     * 前端无法知道「用户已预约几张」（需要查库），
-     * 也无法信任本地时间。所以服务端返回结论 + 原因，前端只负责展示。</p>
+     * 前端无法信任本地时间（用户可能改系统时间），
+     * 也不该自己拼装「状态 + 时间 + 库存」的判断逻辑。服务端返回结论 + 原因，前端只负责展示。</p>
      *
-     * @param vo             场次 VO
-     * @param session        场次实体
-     * @param totalRemaining 剩余库存
+     * <p><b>⚠️ 为什么只吃 VO 而不吃 {@code SessionInfo} 实体</b>：
+     * 判断所需的数据（状态 / 售卖时间窗口 / 余票）{@code SessionVO} 里全都有。
+     * 早期版本要求传实体，导致<b>列表接口在转成 VO 后拿不到实体、因而无法调用本方法</b>，
+     * 列表页也就拿不到 {@code canReserve}（缺口 #13）。改吃 VO 后列表与详情共用同一套判断。</p>
+     *
+     * @param vo 场次 VO（方法会写回 {@code canReserve} 与 {@code cannotReserveReason}）
      */
     // 【这个方法在干嘛】判断这个场次「现在能不能预约」，并给出不能约的原因文案。
     //   ① 判断维度：状态是否为放票中 + 是否在售卖时间窗口内 + 票种总余票是否 > 0；
     //   ② 为什么要把「原因」也返回给前端（cannotReserveReason）：只给一个灰按钮，用户不知道是没到时间还是已售罄，
-    //      会反复刷新页面，增加无谓流量。
-    //   ③ ⚠️ 已知缺陷：本方法只在「详情」里调用，列表接口不返回 canReserve，所以列表页无法置灰已售罄场次。
-    private void judgeReservable(SessionVO vo, SessionInfo session, int totalRemaining) {
-        SessionStatus status = SessionStatus.of(session.getStatus());
+    //      会反复刷新页面，增加无谓流量；
+    //   ③ 详情与列表都调用本方法（列表在 fillRemainingStock 之后调用），保证两处结论一致。
+    private void judgeReservable(SessionVO vo) {
+        SessionStatus status = SessionStatus.of(vo.getStatus());
         LocalDateTime now = LocalDateTime.now();
 
         if (status == SessionStatus.OFFLINE) {
@@ -595,16 +600,18 @@ public class SessionServiceImpl implements SessionService {
             return;
         }
         // ⚠️ 用服务端时间校验，绝不用前端传来的时间
-        if (session.getSaleStartTime() != null && now.isBefore(session.getSaleStartTime())) {
+        if (vo.getSaleStartTime() != null && now.isBefore(vo.getSaleStartTime())) {
             vo.setCanReserve(false);
             vo.setCannotReserveReason("预约尚未开始，请留意放票时间");
             return;
         }
-        if (session.getSaleEndTime() != null && now.isAfter(session.getSaleEndTime())) {
+        if (vo.getSaleEndTime() != null && now.isAfter(vo.getSaleEndTime())) {
             vo.setCanReserve(false);
             vo.setCannotReserveReason("该场次已停止预约");
             return;
         }
+        // 余票由调用方在此之前填好（列表走 fillRemainingStock，详情走票种汇总）
+        int totalRemaining = vo.getRemainingStock() == null ? 0 : vo.getRemainingStock();
         if (totalRemaining <= 0) {
             vo.setCanReserve(false);
             vo.setCannotReserveReason("已售罄，可加入候补队列");
