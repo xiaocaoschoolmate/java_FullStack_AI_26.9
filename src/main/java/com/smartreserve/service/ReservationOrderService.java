@@ -183,4 +183,33 @@ public interface ReservationOrderService {
      */
     com.smartreserve.common.result.PageResult<com.smartreserve.vo.reservation.ReservationOrderVO>
     pageMyOrders(Long userId, com.smartreserve.dto.reservation.ReservationQueryDTO query);
+
+    // ==================================================================================
+    //  四、查询链路（运营端）—— ⚠️ 只能挂在 /api/admin/** 下
+    // ==================================================================================
+
+    /**
+     * 分页查询订单（<b>运营端</b>，可跨用户查询）。
+     *
+     * <p><b>⚠️ 与 {@link #pageMyOrders} 的关键区别</b>：
+     * 本方法<b>不强制按 {@code userId} 过滤</b> —— 运营就是要看到所有人的订单。
+     * 因此它<b>只能挂在 {@code /api/admin/**} 下</b>，由运营端鉴权保护；
+     * <b>绝不能暴露给 C 端</b>，否则任何人都能查到别人的订单。</p>
+     *
+     * @param query 查询条件（status / sessionId / orderNo / userId / 时间范围，均可空）
+     * @return 订单分页结果
+     */
+    com.smartreserve.common.result.PageResult<com.smartreserve.vo.reservation.ReservationOrderVO>
+    pageOrdersForAdmin(com.smartreserve.dto.reservation.ReservationQueryDTO query);
+
+    /**
+     * 查询订单详情（<b>运营端</b>，不校验归属）。
+     *
+     * <p>与 {@link #getOrderDetail} 的区别：那个方法会校验「订单是否属于当前用户」，
+     * 运营端不需要（也不应该）做这个校验 —— 但要靠 {@code /api/admin/**} 的鉴权兜住。</p>
+     *
+     * @param orderNo 订单号
+     * @return 订单 VO
+     */
+    com.smartreserve.vo.reservation.ReservationOrderVO getOrderDetailForAdmin(String orderNo);
 }

@@ -214,7 +214,7 @@ smart-reserve-platform/
 | # | 缺口 | 影响 | 证据 |
 | --- | --- | --- | --- |
 | 1 | ~~前端与后端接口契约不一致~~ → **已于 2026-09-17 修复** | 前端 27 个调用已与后端路由对齐，可开始联调 | `tools/check-api-contract.ps1` 实测 |
-| 2 | 运营订单查询接口缺失 | W3 未闭环 | 无对应 Controller |
+| 2 | ~~运营订单查询接口缺失~~ → **已于 2026-10-06 实现** | 修复前：运营端只有场次管理 / 看板 / 知识库，**看不到用户下的单**，W3 闭环缺一块。修复后：运营可跨用户查订单 | 新增 `controller/admin/OrderAdminController`（`/api/admin/order/list` + `/detail/{orderNo}`）、`ReservationOrderService.pageOrdersForAdmin` / `getOrderDetailForAdmin` 及实现。`ReservationQueryDTO` **原本就为此预留**（注释写着「承载『我的预约』与『运营订单查询』」，`userId` 字段标着「仅运营端使用」），只需在 Service 层放开 `userId` 强制过滤并补 `orderNo` / 时间范围筛选。实测：查到 **412 条**跨用户订单；`status` / `orderNo` 筛选正确；详情含跨表 `sessionTitle`。**权限边界实测**：C 端 token 打该接口返回 `10010 无权访问运营端接口`，无 token 返回 `401` |
 | 3 | ~~运营看板接口缺失~~ → **已于 2026-09-17 实现** | B 端看板可用（接口 + 预聚合表 + 定时汇总任务） | `DashboardController`、`DailyStatRollupTask`、`DailyStatMapper` |
 | 4 | ~~AI 文档列表/删除接口缺失~~ → **已于 2026-09-17 实现** | B 端知识库管理可用 | `AdminAiDocumentController`、`AiDocumentAdminServiceImpl`（删除会一并清理向量与分块） |
 | 5 | AI 问答会话与消息未落库 | 无问答日志，反馈无处存 | `t_ai_chat_session` / `t_ai_chat_message` 无实体、无 Mapper、无写入 |

@@ -677,6 +677,63 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         return PageResult.of(result, ReservationOrderVO::from);
     }
 
+    /**
+     * 分页查询订单（<b>运营端</b>，可跨用户）。
+     *
+     * <p><b>⚠️ 与 {@link #pageMyOrders} 的核心区别</b>：本方法<b>不强制按 userId 过滤</b>。
+     * 这是运营端的正当需求（要看到所有人的订单），但也是<b>最大的越权风险点</b> ——
+     * 所以它只能挂在 {@code /api/admin/**} 下，由运营端鉴权（{@code userType=2}）保护。</p>
+     *
+     * <p>比 C 端多支持三个筛选：{@code orderNo}（精确）、{@code userId}（按人查）、
+     * 创建时间范围（左闭右开）。</p>
+     *
+     * @param query 查询条件（均可空）
+     * @return 订单分页结果
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PageResult<ReservationOrderVO> pageOrdersForAdmin(ReservationQueryDTO query) {
+        Page<ReservationOrder> page = new Page<>(query.safeCurrent(), query.safeSize());
+
+        Page<ReservationOrder> result = reservationOrderMapper.selectPage(page,
+                Wrappers.<ReservationOrder>lambdaQuery()
+                        // ⚠️ 这里【刻意不】按 userId 强制过滤 —— 运营要看所有人的订单。
+                        //    权限边界靠 URL 前缀 /api/admin/** 的鉴权保证，而不是靠这个条件。
+                        .eq(query.getStatus() != null, ReservationOrder::getStatus, query.getStatus())
+                        .eq(query.getSessionId() != null, ReservationOrder::getSessionId, query.getSessionId())
+                        // 订单号精确匹配（C 端不支持，运营按单号找单是高频操作）
+                        .eq(query.getOrderNo() != null && !query.getOrderNo().isBlank(),
+                                ReservationOrder::getOrderNo, query.getOrderNo())
+                        // 按用户查订单（C 端绝不允许，运营端用于客服场景）
+                        .eq(query.getUserId() != null, ReservationOrder::getUserId, query.getUserId())
+                        // 创建时间范围：左闭右开，避免「同一条记录被两个区间重复统计」
+                        .ge(query.getStartTime() != null, ReservationOrder::getCreateTime, query.getStartTime())
+                        .lt(query.getEndTime() != null, ReservationOrder::getCreateTime, query.getEndTime())
+                        .orderByDesc(ReservationOrder::getCreateTime));
+
+        return PageResult.of(result, ReservationOrderVO::from);
+    }
+
+    /**
+     * 查询订单详情（<b>运营端</b>，不校验归属）。
+     *
+     * @param orderNo 订单号
+     * @return 订单 VO
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public ReservationOrderVO getOrderDetailForAdmin(String orderNo) {
+        // ⚠️ 与 getOrderDetail 的区别：这里【不做】越权校验 —— 运营本来就要查别人的单。
+        //    风险由 /api/admin/** 的鉴权兜住（见接口注释）。
+        ReservationOrder order = loadOrderByNo(orderNo);
+
+        ReservationOrderVO vo = ReservationOrderVO.from(order);
+        // 补充场次标题（跨表数据，由 Service 层组装）
+        SessionInfo session = sessionService.getSessionEntity(order.getSessionId());
+        vo.setSessionTitle(session.getTitle());
+        return vo;
+    }
+
     // ==================================================================================
     //  私有辅助方法
     // ==================================================================================
