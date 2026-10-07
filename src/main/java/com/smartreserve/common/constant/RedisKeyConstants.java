@@ -342,10 +342,25 @@ public final class RedisKeyConstants {
         public static final long IDEMPOTENT = 30 * 60L;
 
         /**
-         * 用户限购计数：48 小时。
-         * <p>理由：场次通常提前数天放票，限购额度需覆盖「放票到开场」的全周期。</p>
+         * <b>场次级 Key 的兜底 TTL：7 天。</b>
+         *
+         * <p>⚠️ <b>这不是「限购 TTL」，只是兜底值。</b>场次级 Key（库存 {@code stock:}、
+         * 限购 {@code quota:}）的真实寿命应由<b>场次停售时间</b>决定 ——
+         * 即 {@code SessionInfo.saleTtlSeconds()}。本常量只用于两种情况：
+         * ① 调用方拿不到 {@code SessionInfo}；② Key 原本就没有 TTL（异常数据）。</p>
+         *
+         * <p>⚠️ <b>历史教训（2026-10-07 修复）</b>：本常量原名 {@code QUOTA = 48 小时}，
+         * 被限购逻辑当成<b>真实 TTL</b> 使用。而本项目的售卖窗口<b>没有长度上限</b>
+         * （{@code SessionServiceImpl.validateTimeRange()} 只校验时间先后顺序），
+         * 实测存在 441 小时（18 天）的合法窗口 → 限购键在售卖中途过期，
+         * 用户可再买一轮，限购形同虚设。</p>
+         *
+         * <p><b>教训</b>：把「与具体场次相关的值」放进全局常量类，
+         * 会让「它本来就不该是常量」这件事变得不可见 ——
+         * 它看起来和 {@code SESSION_DETAIL = 600L} 一样合理，没人会质疑。
+         * 当时那句注释「场次通常提前数天放票」与「48 小时」的值本身就已自相矛盾。</p>
          */
-        public static final long QUOTA = 48 * 3600L;
+        public static final long SESSION_SCOPE_FALLBACK = 7 * 24 * 3600L;
 
         /**
          * 分布式锁：30 秒（业务操作通常远快于此）。

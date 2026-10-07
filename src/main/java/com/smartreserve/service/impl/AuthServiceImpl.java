@@ -306,7 +306,10 @@ public class AuthServiceImpl implements AuthService {
     public void logout(String token) {
         String jti = jwtUtil.getJti(token);
         if (jti == null) {
-            // token 解析不出 jti（格式非法），无需加入黑名单
+            // token 解析不出 jti，无需加入黑名单。两种情况都落在这里：
+            //   ① 格式非法（压根不是 JWT）
+            //   ② ⚠️ 签名非法（伪造 token）—— getJti 已验签，这里静默忽略，
+            //      使登出对非法输入变成「幂等空操作」，避免被用来往 Redis 写任意 key
             return;
         }
 
@@ -321,10 +324,15 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // ⚠️ TTL 设为 token 的剩余有效期：token 自然过期后，黑名单记录也没必要存在
+        // ⚠️ 再叠加一道封顶（2026-10-07 加）：合法 token 的剩余有效期【不可能】超过
+        //    配置的有效期（biz.jwt.expire-minutes），超出即异常数据。
+        //    这是纵深防御 —— 即使上游哪天漏了验签，也挡得住「超长 TTL 撑爆 Redis」。
+        long ttlSeconds = Math.min(remainingSeconds, jwtProperties.getExpireMinutes() * 60);
         String blacklistKey = String.format(RedisKeyConstants.AUTH_TOKEN_BLACKLIST, jti);
-        redisUtil.set(blacklistKey, "1", remainingSeconds);
+        redisUtil.set(blacklistKey, "1", ttlSeconds);
 
-        log.info("[登出] token 已加入黑名单: jti={}, 剩余有效期={}秒", jti, remainingSeconds);
+        log.info("[登出] token 已加入黑名单: jti={}, TTL={}秒（token 剩余 {}秒）",
+                jti, ttlSeconds, remainingSeconds);
     }
 
     // ==================================================================================

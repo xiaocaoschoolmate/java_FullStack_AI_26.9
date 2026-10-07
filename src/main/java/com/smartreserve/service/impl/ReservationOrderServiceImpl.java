@@ -188,11 +188,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     private final ObjectMapper objectMapper;
 
     /**
-     * 出票后订单的有效期 TTL（秒）—— 覆盖「放票到开场」的周期
-     */
-    private static final long STOCK_TTL_SECONDS = 7 * 24 * 3600L;
-
-    /**
      * 免费订单的支付单号前缀。
      * <p>免费订单不落支付流水，所以用该前缀作为「已无需渠道支付」的标记，
      * 前端拿到以它开头的 outTradeNo 时不要再调模拟回调接口。</p>
@@ -266,7 +261,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
             //   ① 为什么用独立计数表 + Redis 原子脚本，而不是在订单表上加唯一约束：
             //      限购是「业务规则」（今天限 2 张、明天可能限 5 张），随时会变；唯一索引是物理约束，改不动，还会误杀合法的第 2 单。
             //   ② 顺序上它排在库存预扣【之前】：先挡住超额的人，避免白扣一次库存再回滚。
-            occupyQuota(userId, sessionId, ticketTypeId, quantity, limit);
+            occupyQuota(userId, sessionId, ticketTypeId, quantity, limit, session.saleTtlSeconds());
             quotaOccupied = true;
 
             // ---------- ⑤ 库存预扣（Redis Lua 原子「检查 + DECRBY」）—— 防超卖核心 ----------
@@ -275,7 +270,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                     LuaScriptConstants.STOCK_DEDUCT_SCRIPT,
                     List.of(stockKey),
                     quantity,
-                    STOCK_TTL_SECONDS);
+                    session.saleTtlSeconds());
 
                 // 【这个判断在干嘛】Lua 返回 -1 表示「库存 key 不存在」（未预热或已过期）。
                 //   ① 处理方式：直接抛 STOCK_NOT_READY 快速失败；
@@ -806,13 +801,21 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     /**
      * 占用限购额度（Redis Lua 原子「校验 + 占用」）。
      *
+     * <p><b>⚠️ {@code ttlSeconds} 必须由场次动态算出（{@link SessionInfo#saleTtlSeconds()}），
+     * 不能用固定常量</b>：限购键是<b>首次下单时创建</b>的，Lua 脚本只在
+     * {@code TTL < 0}（即首次创建）时设置过期时间 —— 所以传进来的值就是它的最终寿命。
+     * 曾经写死 48 小时，而实测存在 441 小时的合法售卖窗口，
+     * 导致长窗口场次的限购在售卖中途失效（用户可再买一轮）。</p>
+     *
      * @param userId       用户 ID
      * @param sessionId    场次 ID
      * @param ticketTypeId 票种 ID
      * @param quantity     数量
      * @param limit        限购上限
+     * @param ttlSeconds   限购键的 TTL（秒），由 {@link SessionInfo#saleTtlSeconds()} 计算
      */
-    private void occupyQuota(Long userId, Long sessionId, Long ticketTypeId, int quantity, int limit) {
+    private void occupyQuota(Long userId, Long sessionId, Long ticketTypeId,
+                             int quantity, int limit, long ttlSeconds) {
         String quotaKey = String.format(RedisKeyConstants.QUOTA_USER_SESSION, sessionId, userId);
         Long result = redisUtil.executeLua(
                 LuaScriptConstants.QUOTA_CHECK_AND_OCCUPY_SCRIPT,
@@ -820,7 +823,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                 String.valueOf(ticketTypeId),
                 quantity,
                 limit,
-                RedisKeyConstants.Ttl.QUOTA);
+                ttlSeconds);
 
         if (result == null || result == -1L) {
             throw new BizException(ResultCode.ORDER_QUANTITY_ILLEGAL);
@@ -889,7 +892,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                     List.of(stockKey),
                     quantity,
                     maxStock,
-                    STOCK_TTL_SECONDS);
+                    // 纯兜底：脚本会还原 Key 原有的 TTL，只在原本没有 TTL 时才用这个值
+                    RedisKeyConstants.Ttl.SESSION_SCOPE_FALLBACK);
             if (result != null && result == -1L) {
                 log.warn("[库存回补] Redis 已达上限，疑似重复回补: bizNo={}, ticketTypeId={}",
                         bizNo, ticketTypeId);

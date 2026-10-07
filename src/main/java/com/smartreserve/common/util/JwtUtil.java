@@ -276,12 +276,33 @@ public class JwtUtil {
     /**
      * 获取 token 的 jti（用于黑名单）。
      *
+     * <p><b>⚠️ 本方法必须验签（安全边界，2026-10-07 修复）</b></p>
+     * <p>唯一调用方是 {@code AuthService.logout()}，而 {@code /api/auth/logout} 在 JWT
+     * <b>白名单</b>里（无需任何凭证即可调用）。若不验签，攻击者可用
+     * 「任意 payload + 乱填签名」的伪造 token 调用登出，导致：</p>
+     * <ol>
+     *   <li>往 Redis 写入<b>任意 key</b>（jti 完全由攻击者控制）；</li>
+     *   <li>TTL 由 payload 里的 {@code exp} 决定，可长达数十年。</li>
+     * </ol>
+     * <p>叠加 {@code maxmemory-policy=noeviction}，这是一个<b>内存填充 DoS</b>：
+     * 内存写满后全站写入失败（库存预扣、限购、幂等全部不可用）。</p>
+     *
+     * <p><b>⚠️ 为什么用 {@code verify()} 而不是 {@code validateDate()}</b>：
+     * {@code verify()} 只验签名、<b>不验期</b> —— 这正是登出需要的语义：
+     * 已过期的 token 也必须能被登出（幂等），否则用户会遇到「登不出去」。
+     * 所以这里「只验签、不验期」是刻意的，不是遗漏。</p>
+     *
      * @param token JWT 字符串
-     * @return jti，解析失败时返回 null
+     * @return jti；<b>签名非法</b>、格式错误或缺 jti 时返回 null
      */
     public String getJti(String token) {
         try {
-            Object jti = JWT.of(token).getPayload(CLAIM_JTI);
+            JWT jwt = JWT.of(token).setKey(secretBytes());
+            if (!jwt.verify()) {
+                log.warn("[JWT] token 签名非法，拒绝提取 jti（防止伪造 token 写黑名单）");
+                return null;
+            }
+            Object jti = jwt.getPayload(CLAIM_JTI);
             return jti == null ? null : jti.toString();
         } catch (Exception e) {
             return null;

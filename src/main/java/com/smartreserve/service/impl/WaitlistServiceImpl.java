@@ -359,7 +359,10 @@ public class WaitlistServiceImpl implements WaitlistService {
                         LuaScriptConstants.STOCK_DEDUCT_SCRIPT,
                         List.of(stockKey),
                         quantity,
-                        RedisKeyConstants.Ttl.QUOTA);
+                        // 纯兜底：库存键刚被回补过（已有正确 TTL），
+                        // STOCK_DEDUCT_SCRIPT 只在 Key 没有 TTL 时才用这个值。
+                        // ⚠️ 这里原先误用了 Ttl.QUOTA（限购的 48 小时常量），语义完全不对。
+                        RedisKeyConstants.Ttl.SESSION_SCOPE_FALLBACK);
 
                 if (deductResult == null || deductResult <= 0L) {
                     // 库存已被抢走 → 退回「排队中」并重新入队，等下次库存回补

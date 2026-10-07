@@ -1,5 +1,6 @@
 package com.smartreserve.controller.client;
 
+import com.smartreserve.common.annotation.RateLimit;
 import com.smartreserve.common.result.Result;
 import com.smartreserve.common.util.IpUtil;
 import com.smartreserve.dto.auth.LoginDTO;
@@ -150,6 +151,12 @@ public class AuthController {
     //      那个 token 在服务端看来【依然是合法的】—— 被截获后仍可继续用。所以必须由服务端拉黑。
     //   ② 为什么这个接口也在白名单里：token 可能已经过期，此时仍要能调通登出（幂等），
     //      而且拉黑依赖的是 token 内容本身，不依赖它是否没过期。
+    //   ③ ⚠️ 必须限流（2026-10-07 补）：它是白名单接口（匿名可调），且每次调用都会写一条 Redis 记录。
+    //      不限制的话，攻击者可高频调用制造大量 Redis key —— 叠加 noeviction 策略就是内存填充 DoS。
+    //      （配合 JwtUtil.getJti 的验签修复，构成双保险：验签挡住伪造 token，限流挡住高频刷真 token。）
+    @RateLimit(key = "auth:logout", limit = 10, window = 60,
+            dimension = RateLimit.Dimension.USER,
+            message = "操作过于频繁，请稍后再试")
     @PostMapping("/logout")
     public Result<Void> logout(
             @RequestHeader(value = "Authorization", required = false) String authorization) {

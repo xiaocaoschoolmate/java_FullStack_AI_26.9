@@ -253,8 +253,15 @@ public class AuthInterceptor implements HandlerInterceptor {
     // 【这个方法在干嘛】校验 jti 是否在 Redis 黑名单里（即该 token 是否已被登出）。
     //   ① 为什么用 jti 而不是整个 token 做 key：token 很长（200+ 字符），jti 是 UUID（32 位），
     //      存储和查询成本都低得多。
-    //   ② ⚠️ 取舍点：这里如果 Redis 挂了，实现上是「查不到就放行」（fail-open）——
-    //      可用性优先，代价是 Redis 故障期间已登出的 token 仍可用；更严格可以 fail-close，但会导致 Redis 抖动时全员登出。
+    //   ② ⚠️ 订正（2026-10-07）：本方法的实际行为是【fail-close】，不是原注释写的 fail-open。
+    //      redisUtil.hasKey() 在 Redis 不可用时抛 RedisConnectionFailureException，
+    //      而 RedisUtil 的设计原则就是「不吞异常」，异常一路抛到 GlobalExceptionHandler → 500。
+    //      对安全校验而言 fail-close 是更正确的选择：宁可全员失败，也不能放过已登出的 token。
+    //      代价：Redis 抖动期间所有需登录的接口都会 500（而非静默放行）。
+    //      实测：停掉 Redis 后用合法 token 调受保护接口
+    //            → {"code":500,"message":"系统繁忙，请稍后重试"}
+    //      ⚠️ 若将来确实想改成 fail-open（可用性优先），必须显式 try-catch，
+    //         并接受「Redis 故障期间已登出的 token 仍可用」这个安全代价。
     private void assertNotBlacklisted(String jti) {
         if (!StringUtils.hasText(jti)) {
             // 没有 jti 说明是旧版本签发的 token，无法做黑名单校验

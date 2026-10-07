@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 import java.io.Serial;
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 /**
@@ -22,6 +23,16 @@ public class SessionInfo extends BaseEntity {
 
     @Serial
     private static final long serialVersionUID = 1L;
+
+    /**
+     * 停售时间未配置时的兜底 TTL：7 天。
+     */
+    private static final long DEFAULT_SALE_TTL_SECONDS = 7 * 24 * 3600L;
+
+    /**
+     * 停售时刻前后的缓冲：1 小时。
+     */
+    private static final long SALE_TTL_BUFFER_SECONDS = 3600L;
 
     /**
      * 场次编号（对外展示，业务唯一）。
@@ -119,4 +130,35 @@ public class SessionInfo extends BaseEntity {
      */
     @Schema(description = "创建人运营账号ID")
     private Long createBy;
+
+    // ==================================================================================
+    //  领域方法
+    // ==================================================================================
+
+    /**
+     * 本场次相关的 Redis Key 应设置的 TTL（秒）。
+     *
+     * <p><b>为什么需要它（单一事实来源）</b>：库存键 {@code stock:{sid}:{ttid}} 与
+     * 限购键 {@code quota:{sid}:{uid}} 要覆盖的是<b>同一个</b>「放票 → 停售」周期。
+     * 此前库存键按停售时间动态算、限购键却写死 48 小时常量，
+     * 导致长窗口场次的限购在售卖中途失效。现在全部调用点都走本方法，口径统一。</p>
+     *
+     * <p><b>计算规则</b>：距停售剩余秒数 + 1 小时缓冲；
+     * 停售时间未配置时兜底 7 天；已过停售时刻时兜底 1 小时
+     * （留缓冲，让「刚停售后到达的请求」能读到明确的业务状态，而不是「Key 不存在」）。</p>
+     *
+     * <p>⚠️ <b>不要改回固定值</b>：本项目的售卖窗口<b>没有长度上限</b> ——
+     * {@code SessionServiceImpl.validateTimeRange()} 只校验时间先后顺序
+     * （放票 &lt; 开场、停售 &gt; 放票、停售 ≤ 场次结束），不校验跨度。
+     * 实测存在 441 小时（18 天）的合法窗口（驾校考试类场次），任何固定值都会在长窗口下失效。</p>
+     *
+     * @return TTL 秒数，恒 &gt; 0
+     */
+    public long saleTtlSeconds() {
+        if (saleEndTime == null) {
+            return DEFAULT_SALE_TTL_SECONDS;
+        }
+        long remaining = Duration.between(LocalDateTime.now(), saleEndTime).getSeconds();
+        return Math.max(remaining + SALE_TTL_BUFFER_SECONDS, SALE_TTL_BUFFER_SECONDS);
+    }
 }

@@ -96,9 +96,18 @@ public class WebMvcConfig implements WebMvcConfigurer {
      *       这样做的好处是「改白名单不用改代码、不用重启即可通过配置中心生效」。</li>
      * </ul>
      *
-     * <p><b>⚠️ {@code order} 的含义</b>：当有多个拦截器时，order 越小越先执行。
-     * 本项目只有一个鉴权拦截器，显式设置 order 是为了给未来预留
-     * （如「限流拦截器」应排在鉴权之前，「权限校验拦截器」应排在鉴权之后）。</p>
+     * <p><b>⚠️ {@code order} 的含义（2026-10-07 订正）</b>：当有多个拦截器时，order 越小越先执行。
+     * 本项目只有一个鉴权拦截器，显式设置 order 是为将来新增拦截器预留位次。</p>
+     *
+     * <p>⚠️ <b>注意：限流不是拦截器，而是 AOP 切面（{@code RateLimitAspect}）。</b>
+     * {@code HandlerInterceptor.preHandle} 必定在 Controller 方法之前执行，
+     * 而切面正是织入 Controller 方法的 —— 所以<b>鉴权一定先于限流</b>，
+     * 无法靠 {@code order} 调换两者顺序。</p>
+     *
+     * <p>这个顺序是<b>必需的</b>：限流优先按 userId 计数，而 userId 正是本拦截器
+     * 写入 {@code UserContext} 的。若鉴权晚于限流，限流取不到 userId，
+     * 只能退化成 IP 限流（对共用出口 IP 的正常用户很不友好）。
+     * 详见 {@code RateLimitAspect} 的类注释。</p>
      *
      * @param registry 拦截器注册器
      */
@@ -107,7 +116,11 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(authInterceptor)
                 // 只拦截 /api/** 下的业务接口
                 .addPathPatterns(AUTH_PATH_PATTERN)
-                // order 越小越先执行；鉴权应在限流之后、业务之前
+                // ⚠️ 订正（2026-10-07）：鉴权【先于】限流执行，不是「限流之后」。
+                //    限流是 RateLimitAspect（AOP 切面），而 preHandle 必定早于
+                //    Controller 方法（即切面的目标）—— 这个顺序是必需的，
+                //    因为限流要按 userId 计数，而 userId 由本拦截器写入 UserContext。
+                //    实测：无 token 连打带 @RateLimit 的接口 8 次，全部返回 401 而非限流错误。
                 .order(10);
 
         log.info("[WebMvc] 鉴权拦截器已注册：拦截 {}，白名单由 biz.jwt.white-list 配置驱动",

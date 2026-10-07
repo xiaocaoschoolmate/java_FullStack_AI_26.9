@@ -137,7 +137,9 @@ public final class LuaScriptConstants {
      * <p><b>KEYS[1]</b>：票种库存 Key</p>
      * <p><b>ARGV[1]</b>：回补数量</p>
      * <p><b>ARGV[2]</b>：库存上限（total_stock），防止重复回补导致库存虚增</p>
-     * <p><b>ARGV[3]</b>：Key 的 TTL（秒）</p>
+     * <p><b>ARGV[3]</b>：<b>兜底</b> TTL（秒）—— 仅在 Key 原本没有 TTL 时使用。
+     * 正常情况下脚本会<b>还原 Key 原有的 TTL</b>（因为 {@code SET} 会清除它），
+     * 所以传入值不会覆盖由场次停售时间算出的真实寿命。</p>
      *
      * <p><b>返回值</b>：1 成功 / 0 Key 不存在（需从 DB 重建）/ -1 已达上限（重复回补，拒绝）</p>
      *
@@ -175,8 +177,20 @@ public final class LuaScriptConstants {
                 targetStock = maxStock
             end
 
+            -- ⚠️ SET 会清除 Key 原有的 TTL，所以先把剩余 TTL 读出来，写完再还原。
+            --    不能直接用传入的 ttlSeconds 覆盖 —— 那只是「兜底值」，
+            --    而 Key 的真实寿命应由场次停售时间决定（实测长窗口场次可达 441 小时）。
+            --    历史上这里无条件 EXPIRE(ttlSeconds)，把长窗口场次的库存键寿命
+            --    从数百小时砍到 7 天，导致窗口后半段库存键提前消失。
+            local remainingTtl = redis.call('TTL', stockKey)
+
             redis.call('SET', stockKey, targetStock)
-            if ttlSeconds > 0 then
+
+            if remainingTtl > 0 then
+                -- 原本有 TTL → 原样还原，不做任何改动
+                redis.call('EXPIRE', stockKey, remainingTtl)
+            elseif ttlSeconds > 0 then
+                -- 原本就没有 TTL（异常数据）→ 用兜底值补一个，避免 Key 永不过期
                 redis.call('EXPIRE', stockKey, ttlSeconds)
             end
 

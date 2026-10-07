@@ -222,7 +222,7 @@ public class SessionSaleTask {
      */
     private boolean preheatStock(SessionInfo session, List<TicketType> ticketTypes) {
         // TTL：到停售时间 + 1 小时缓冲；若停售时间已过或未设置，兜底为 7 天
-        long ttlSeconds = calculateTtl(session);
+        long ttlSeconds = session.saleTtlSeconds();
 
         for (TicketType ticketType : ticketTypes) {
             // ⚠️ 可用库存 = total - sold - locked（不是 total！）
@@ -259,22 +259,6 @@ public class SessionSaleTask {
                 log.error("[库存预热] 回滚失败: key={}", stockKey, e);
             }
         }
-    }
-
-    /**
-     * 计算库存 Key 的 TTL（秒）。
-     *
-     * @param session 场次
-     * @return TTL 秒数
-     */
-    private long calculateTtl(SessionInfo session) {
-        if (session.getSaleEndTime() == null) {
-            return 7 * 24 * 3600L;
-        }
-        long seconds = java.time.Duration.between(
-                LocalDateTime.now(), session.getSaleEndTime()).getSeconds();
-        // 加 1 小时缓冲；若已过期则兜底 1 小时
-        return Math.max(seconds + 3600, 3600);
     }
 
     /**
@@ -385,7 +369,7 @@ public class SessionSaleTask {
             return false;
         }
 
-        long ttlSeconds = calculateTtl(session);
+        long ttlSeconds = session.saleTtlSeconds();
         boolean repairedAny = false;
 
         for (TicketType ticketType : ticketTypes) {
