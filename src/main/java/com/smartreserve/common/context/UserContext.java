@@ -75,24 +75,24 @@ public final class UserContext {
     }
 
     /**
-     * 用户 ID 持有器。
+     * 用户 ID 持有器
      * <p>⚠️ 必须是 {@code static final}：保证全局唯一实例，
      * 且不会被外部类实例的生命周期影响。</p>
      */
     private static final ThreadLocal<Long> USER_ID_HOLDER = new ThreadLocal<>();
 
     /**
-     * 用户角色持有器（运营端使用）。
+     * 用户角色持有器（运营端使用）
      */
     private static final ThreadLocal<Integer> ROLE_HOLDER = new ThreadLocal<>();
 
     /**
-     * 运营账号 ID 持有器（运营端使用，用于审计日志）。
+     * 运营账号 ID 持有器（运营端使用，用于审计日志）
      */
     private static final ThreadLocal<Long> OPS_USER_ID_HOLDER = new ThreadLocal<>();
 
     /**
-     * 写入当前登录用户信息。
+     * 写入当前登录用户信息
      *
      * @param userId 用户 ID
      * @param role   角色（C 端可传 null）
