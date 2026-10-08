@@ -172,7 +172,7 @@ public class AuthServiceImpl implements AuthService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public LoginVO opsLogin(OpsLoginDTO dto) {
+    public LoginVO  opsLogin(OpsLoginDTO dto) {
         String username = dto.getUsername();
 
         // ---------- ① 检查是否已被锁定（防暴力破解） ----------
@@ -225,7 +225,7 @@ public class AuthServiceImpl implements AuthService {
     // ==================================================================================
 
     /**
-     * 登出（把 token 加入黑名单）。
+     * 登出（把 token 加入黑名单）
      *
      * @param token 当前请求携带的 token
      */
