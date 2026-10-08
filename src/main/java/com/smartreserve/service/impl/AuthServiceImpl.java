@@ -29,54 +29,6 @@ import java.time.LocalDateTime;
 /**
  * 鉴权服务实现   手机验证码发送、C 端登录（含自动注册）、运营端登录、登出
  *
- * <p><b>一、验证码生成：为什么用 {@code SecureRandom} 而不是 {@code Random}</b></p>
- * <table border="1">
- *   <tr><th>类</th><th>随机源</th><th>可预测性</th><th>适用场景</th></tr>
- *   <tr><td>{@code java.util.Random}</td>
- *       <td>线性同余伪随机（48 位种子）</td>
- *       <td>❌ <b>已知连续两个输出即可推算出后续所有输出</b></td>
- *       <td>模拟数据、游戏随机、抽样</td></tr>
- *   <tr><td>{@code java.security.SecureRandom}</td>
- *       <td>操作系统熵池（{@code /dev/urandom}）</td>
- *       <td>✅ 密码学安全，不可预测</td>
- *       <td>验证码、Token、密钥、盐值</td></tr>
- * </table>
- * <p>用 {@code Random} 生成验证码，攻击者只要拿到几个历史验证码，
- * 就能推算出「下一个验证码是什么」—— 验证码形同虚设。</p>
- *
- * <p><b>二、⚠️ 自动注册的并发问题（本类最容易被忽略的坑）</b></p>
- * <pre>
- *   两个请求同时用同一个新手机号登录：
- *     请求A: SELECT * FROM t_user WHERE mobile = '138...'  → 无结果
- *     请求B: SELECT * FROM t_user WHERE mobile = '138...'  → 无结果
- *     请求A: INSERT INTO t_user (...)  → 成功
- *     请求B: INSERT INTO t_user (...)  → ❌ DuplicateKeyException
- *
- *   ✅ 正确处理：捕获 DuplicateKeyException 后【重新查询】
- *      —— 说明另一个线程刚注册成功，直接用它创建的用户即可。
- *      这比「加分布式锁」更轻量，因为唯一索引本身就是最可靠的并发控制。
- * </pre>
- *
- * <p><b>三、⚠️ 登出的正确实现（JWT 的固有缺陷）</b></p>
- * <ul>
- *   <li>JWT 是无状态的，服务端「忘不掉」已签发的 token —— 这是无状态的代价。</li>
- *   <li>所以登出 = 把该 token 的 {@code jti} 写入 Redis 黑名单，
- *       TTL 设为 token 的<b>剩余有效期</b>（token 自然过期后，黑名单记录也没必要存在了）。</li>
- *   <li>⚠️ 这不是「真正的失效」——token 本身依然有效，
- *       只是拦截器会先查黑名单。所以<b>拦截器必须实现黑名单检查</b>，否则登出形同虚设。</li>
- * </ul>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>{@code @Transactional} 与「非数据库操作」的关系</b>：
- *       Redis 写入<b>不参与</b>数据库事务。若在事务中写 Redis 后事务回滚，
- *       Redis 的数据不会回滚 —— 这就是为什么「发验证码」方法<b>不加</b> {@code @Transactional}：
- *       它只操作 Redis，加事务只会让人误以为「Redis 也会回滚」。</li>
- *   <li><b>BCrypt 的 {@code matches} 而非 {@code encode().equals()}</b>：
- *       每次 encode 都生成新盐，结果必然不同。
- *       详见 {@code PasswordConfig} 的说明。</li>
- * </ul>
- *
  * @author smart-reserve
  * @since 1.0.0
  */
