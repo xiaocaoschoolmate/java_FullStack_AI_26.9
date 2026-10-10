@@ -30,7 +30,7 @@
       <router-view />
     </el-main>
     <el-footer class="client-footer">
-      © 2024 智预约 - AI 智能预约平台
+      © 2026 智预约 - AI 智能预约平台
     </el-footer>
   </el-container>
 </template>
