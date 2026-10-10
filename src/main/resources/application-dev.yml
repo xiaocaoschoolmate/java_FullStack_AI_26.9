@@ -126,19 +126,19 @@ logging:
 # ---------- 监控端点（开发环境覆盖） ----------
 management:
   health:
-    # ⚠️ RabbitMQ 未启动时，RabbitHealthIndicator 会让 /actuator/health 返回 DOWN，
-    #    误导「服务不健康」的判断。这里与 MQ 开关联动：
-    #    关闭 MQ 时同时关闭该健康检查，让健康状态真实反映「核心依赖（MySQL/Redis）」。
+    # ⚠️ 该健康检查与 MQ 开关联动：
+    #    关闭 MQ 时同时关闭它，避免 RabbitHealthIndicator 让 /actuator/health 返回 DOWN，
+    #    误导「服务不健康」的判断（健康状态应真实反映核心依赖 MySQL / Redis）。
     rabbit:
-      enabled: ${MQ_ENABLED:false}
+      enabled: ${MQ_ENABLED:true}
 
 # ---------- 业务配置（开发环境覆盖） ----------
 biz:
   mq:
-    # ⚠️ 本地未安装 RabbitMQ 时保持 false，避免消费者疯狂重连刷爆日志。
-    #    装好 RabbitMQ 后（docker compose up -d rabbitmq），
-    #    把这里改成 true，或启动时加环境变量 MQ_ENABLED=true
+    # ✅ 2026-10-10：本机已装 RabbitMQ 便携版（E:\wai\Google\RabbitMQ），默认开启。
+    #    连接参数见上面的 spring.rabbitmq 段（admin / vhost /smart-reserve）。
+    #    关闭方式：启动时加环境变量 MQ_ENABLED=false。
     #
-    #    ⚠️ 注意：关闭后「抢票 → 异步出票」链路不可用
+    #    ⚠️ 关闭后「抢票 → 异步出票」链路不可用
     #    （订单会停在 0 CREATED 状态），只适合做接口联调与前端开发。
-    enabled: ${MQ_ENABLED:false}
+    enabled: ${MQ_ENABLED:true}

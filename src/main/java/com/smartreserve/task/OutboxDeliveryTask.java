@@ -192,10 +192,13 @@ public class OutboxDeliveryTask {
         try {
             if (mqEnabled) {
                 // ---------- MQ 模式：投递到 RabbitMQ ----------
+                // ⚠️ 必须先反序列化成「消息对象」再发，不能直接把 JSON 字符串丢进去。
+                //    原因见 deserializePayload 的方法注释（双重编码 bug）。
+                Object payload = deserializePayload(message);
                 rabbitTemplate.convertAndSend(
                         message.getExchange(),
                         message.getRoutingKey(),
-                        message.getPayload());
+                        payload);
                 log.debug("[Outbox投递] 已投递到 MQ: bizType={}, routingKey={}",
                         message.getBizType(), message.getRoutingKey());
             } else {
@@ -248,6 +251,48 @@ public class OutboxDeliveryTask {
         } else {
             log.warn("[Outbox本地直连] 未知的消息类型，已忽略: bizType={}", bizType);
         }
+    }
+
+    /**
+     * 把 Outbox 的 {@code payload}（JSON 字符串）反序列化成对应的消息对象。
+     *
+     * <p><b>⚠️ 为什么必须反序列化再发（2026-10-10 修复的真实 bug）</b></p>
+     * <p>{@code RabbitTemplate} 装配的是 {@code Jackson2JsonMessageConverter}，
+     * 它会把传入的对象<b>序列化成 JSON</b> 作为消息体。
+     * 而 Outbox 表里存的 {@code payload} 本身<b>已经是 JSON 字符串</b> ——
+     * 直接把它传给 {@code convertAndSend}，等于让转换器把「字符串」再序列化一次：</p>
+     * <pre>
+     *   期望的消息体：{"orderNo":"R2026...","quantity":1}
+     *   实际的消息体："{\"orderNo\":\"R2026...\",\"quantity\":1}"   ← 多了一层引号与转义
+     * </pre>
+     * <p>消费者声明参数为 {@code OrderIssueMessage}，Jackson 拿到的是一个 String，
+     * 于是抛：</p>
+     * <pre>
+     *   MismatchedInputException: Cannot construct instance of `OrderIssueMessage`
+     *   (although at least one Creator exists): no String-argument constructor/factory
+     *   method to deserialize from String value ('{"orderNo":"R2026..."}')
+     * </pre>
+     * <p>这是典型的<b>「双重编码」</b>—— 与 Redis 侧 AI 问答缓存踩过的是同一个坑
+     * （那里是「手动 writeValueAsString 之后又被序列化器包一层」）。</p>
+     *
+     * <p><b>注意</b>：本地直连降级路径（{@link #deliverLocally}）本来就先
+     * {@code parsePayload(...)} 再调业务，所以一直是对的 ——
+     * 只有 MQ 路径漏了这一步，而 MQ 默认关闭时根本跑不到，因此长期未被发现。</p>
+     *
+     * @param message Outbox 记录
+     * @return 反序列化后的消息对象（交给 {@code Jackson2JsonMessageConverter} 重新序列化）
+     */
+    private Object deserializePayload(OutboxMessage message) {
+        String bizType = message.getBizType();
+        if ("ORDER_ISSUE".equals(bizType)) {
+            return parsePayload(message.getPayload(), OrderIssueMessage.class);
+        }
+        if ("ORDER_DELAY".equals(bizType)) {
+            return parsePayload(message.getPayload(), OrderTimeoutMessage.class);
+        }
+        // 未知类型不能静默跳过：那会让消息永远停在「待投递」状态，且没有任何告警
+        throw new BizException(ResultCode.INTERNAL_SERVER_ERROR,
+                "未知的 Outbox 消息类型，无法投递: " + bizType);
     }
 
     /**
