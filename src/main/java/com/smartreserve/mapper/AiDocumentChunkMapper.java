@@ -1,20 +1,12 @@
-// 【这行代码在干嘛】声明本文件所属的包名，MyBatis 扫描 Mapper 时按包路径定位
 package com.smartreserve.mapper;
 
-// 【这行代码在干嘛】引入 MyBatis-Plus 的 BaseMapper 泛型接口，拿到现成的单表 CRUD（增删改查）方法
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-// 【这行代码在干嘛】引入本表对应的实体类，泛型参数要用它
 import com.smartreserve.entity.AiDocumentChunk;
-// 【这行代码在干嘛】MyBatis 的标记注解，告诉 Spring 这是一个 Mapper 接口（本项目启动类已用 @MapperScan，属于双保险）
 import org.apache.ibatis.annotations.Mapper;
-// 【这行代码在干嘛】给方法参数起名字，SQL 里才能用 #{vectorIds} 这种写法引用它
 import org.apache.ibatis.annotations.Param;
-// 【这行代码在干嘛】声明下面写的是「查询语句」，替代 XML 里的 <select> 标签
 import org.apache.ibatis.annotations.Select;
-// 【这行代码在干嘛】声明下面写的是「更新语句」，替代 XML 里的 <update> 标签
 import org.apache.ibatis.annotations.Update;
 
-// 【这行代码在干嘛】引入 List 集合类型，用来接收「多行查询结果」
 import java.util.List;
 
 /**
@@ -25,10 +17,7 @@ import java.util.List;
  * @author smart-reserve
  * @since 1.0.0
  */
-// 【这行代码在干嘛】MyBatis 的注解，把这个接口注册成一个可注入的 Mapper Bean
 @Mapper
-// 【这行代码在干嘛】定义一个接口（不是类，MyBatis 会在运行时用 JDK 动态代理生成实现）。
-// 它继承 BaseMapper<AiDocumentChunk>，等于白送了 insert / deleteById / updateById / selectList / selectPage 等单表方法
 public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
 
     /**
@@ -55,7 +44,7 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
      * @param vectorIds 向量 ID 列表
      * @return 知识块列表
      */
-    // 【这行代码在干嘛】声明下面这个方法是「查询」，并把 SQL 直接写在 Java 注解里（所以本项目不需要 XML）。
+    // 声明下面这个方法是「查询」，并把 SQL 直接写在 Java 注解里（所以本项目不需要 XML）。
     // 三个双引号 """ 是 Java 15+ 的「文本块」语法：让多行 SQL 能直接换行书写，不用写成一大串 "..." + 拼接
     @Select("""
             <script>
@@ -69,19 +58,8 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
               </foreach>
             </script>
             """)
-    // 【这行代码在干嘛】以下是上面那段 SQL 的逐句解释（SQL 本身一行没改，所以只能写在外面）：
-    //   <script>      —— MyBatis 的开关标签：告诉它「这段是动态 SQL，里面有标签要解析」，不加的话 <foreach> 会被当成普通文本
-    //   SELECT 的那一串 —— 显式列名而不写 SELECT *：只取需要的字段，能配合覆盖索引少回表，也避免以后表加字段导致传输变大
-    //   FROM t_ai_document_chunk —— 数据来自「文档分块表」，一行就是一个知识块
-    //   WHERE status = 1 —— 只要「有效」的块（status=0 是旧版本失效块，重建向量时会置 0）
-    //   AND deleted = 0  —— 逻辑删除字段，只取未删除的数据
-    //   AND vector_id IN<foreach...> —— 关键：把 Java 传来的 List 展开成 SQL 的 IN (?, ?, ...)
-    //                                   collection="vectorIds" 对应方法上 @Param("vectorIds")
-    //                                   item="vid" 是循环变量名，open/separator/close 负责拼出括号与逗号
-    //   #{vid}        —— 预编译占位符（相当于 JDBC 的 ?），能防 SQL 注入；用 ${} 拼接字符串则有注入风险
-    //   </script>     —— 动态 SQL 结束标签
     List<AiDocumentChunk> selectByVectorIds(@Param("vectorIds") List<String> vectorIds);
-    // 【这行代码在干嘛】这是方法签名：返回「知识块列表」，参数是一个字符串列表（向量 ID），@Param 给参数命名以便 SQL 引用
+    // 返回「知识块列表」，参数是一个字符串列表（向量 ID），@Param 给参数命名以便 SQL 引用
 
     /**
      * 查询某文档某版本的全部块（重建/回滚时使用）。
@@ -93,7 +71,7 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
      * @param docVersion 文档版本号
      * @return 知识块列表（按 chunk_index 正序）
      */
-    // 【这行代码在干嘛】同样是注解式查询：按「文档 ID + 版本号」取该版本的所有分块
+    //注解式查询：按「文档 ID + 版本号」取该版本的所有分块
     @Select("""
             SELECT *
             FROM t_ai_document_chunk
@@ -102,8 +80,6 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
               AND deleted = 0
             ORDER BY chunk_index ASC
             """)
-    // 【这段 SQL 在干嘛】
-    //   SELECT * —— 这里用 * 是因为「重建/回滚」需要完整字段（含 content、metadata_json），不差这点传输量
     //   WHERE doc_id = ? —— 定位到某篇文档
     //   AND doc_version = ? —— 再定位到某个版本（同一文档会有多个版本，重建时 v1、v2 共存）
     //   AND deleted = 0 —— 排除逻辑删除的数据
@@ -111,7 +87,7 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
     //   ⚠️ ASC 是默认排序方向，写出来只是为了「一眼看出是升序」，属于冗余但无害的写法
     List<AiDocumentChunk> selectByDocVersion(@Param("docId") Long docId,
                                              @Param("docVersion") Integer docVersion);
-    // 【这行代码在干嘛】方法签名：传文档 ID + 版本号，返回该版本的全部分块
+    //传文档 ID + 版本号，返回该版本的全部分块
 
     /**
      * <b>失效旧版本的所有块</b> —— 切换版本后调用。
@@ -124,7 +100,7 @@ public interface AiDocumentChunkMapper extends BaseMapper<AiDocumentChunk> {
      * @param keepVersion 要保留的版本号（当前生效版本）
      * @return 影响行数
      */
-    // 【这行代码在干嘛】声明这是「更新语句」：把旧版本的块批量置为失效
+    // 声明这是「更新语句」：把旧版本的块批量置为失效
     @Update("""
             UPDATE t_ai_document_chunk
             SET status = 0,

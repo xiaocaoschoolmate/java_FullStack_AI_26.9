@@ -4,78 +4,8 @@ import com.smartreserve.mq.message.OrderIssueMessage;
 import com.smartreserve.mq.message.OrderTimeoutMessage;
 
 /**
- * 预约单服务接口 —— <b>本项目最核心的业务接口</b>
- *
- * <p><b>职责</b>：承载预约主链路的全部业务逻辑：
- * 预扣 → 落库 → 异步出票 → 支付/超时 → 状态流转。</p>
- *
- * <p><b>一、主链路的完整时序（理解这个才能理解方法划分）</b></p>
- * <pre>
- *  【同步链路 · 抢票接口】submitReservation()
- *    ① 限流校验（网关层已完成）
- *    ② 幂等校验：Redis SETNX idem:{userId}:{requestId}
- *    ③ 风控 + 场次状态校验
- *    ④ 限购校验：Redis Lua 原子占用额度
- *    ⑤ 【核心】Redis Lua 原子预扣库存
- *    ⑥ 订单落库（status=0 CREATED）+ 写 Outbox 消息（同一本地事务）
- *    ⑦ 返回 orderNo + 倒计时
- *        ↓ （Outbox 投递线程把消息发到 MQ）
- *
- *  【异步链路 · MQ 消费者】handleOrderIssue()
- *    ① 订单状态 CAS：0 CREATED → 10 PENDING_PAY
- *    ② DB 库存：sold_stock +N（单阶段直接扣减）
- *    ③ 生成票号，写 t_order_ticket
- *    ④ 发送 15 分钟延时消息
- *
- *  【同步链路 · 支付】OrderPaymentService.handlePaymentCallback()
- *    ① 支付流水唯一索引幂等
- *    ② 订单状态 CAS：10/20 → 30 PAID
- *
- *  【异步链路 · MQ 消费者】handleOrderTimeout()
- *    ① 订单状态 CAS：10 → 60 TIMEOUT_CLOSED
- *    ② 回补 Redis + DB 库存
- *    ③ 释放限购额度
- *    ④ 触发候补递补
- * </pre>
- *
- * <p><b>二、为什么方法要按「同步/异步」划分而不是按「功能」划分</b></p>
- * <ul>
- *   <li>同步方法（{@code submitReservation}）的约束是<b>极致快</b>：
- *       只能做内存操作和单次写入，绝不能有复杂计算或多次查库。</li>
- *   <li>异步方法（{@code handleOrderIssue}）的约束是<b>可靠</b>：
- *       可以慢，但必须幂等、必须能重试、失败必须进死信队列。</li>
- *   <li>把两者分开，代码评审时一眼就能判断「这个方法里能不能加一个 DB 查询」。</li>
- * </ul>
- *
- * <p><b>三、⚠️ 幂等是贯穿全链路的强制要求</b></p>
- * <table border="1">
- *   <tr><th>方法</th><th>幂等手段</th><th>为什么需要</th></tr>
- *   <tr><td>{@code submitReservation}</td>
- *       <td>Redis SETNX + {@code uk_request_id}</td>
- *       <td>用户连点、网络重试、脚本重放</td></tr>
- *   <tr><td>{@code handleOrderIssue}</td>
- *       <td>订单状态 CAS + {@code uk_ticket_no}</td>
- *       <td>MQ 至少一次投递，可能重复消费</td></tr>
- *   <tr><td>{@code OrderPaymentService.handlePaymentCallback}</td>
- *       <td>{@code uk_out_trade_no} + 流水状态 CAS</td>
- *       <td>支付渠道会重复推送回调（最多 8 次）</td></tr>
- *   <tr><td>{@code handleOrderTimeout}</td>
- *       <td>订单状态 CAS</td>
- *       <td>延时消息 + 定时兜底可能同时触发</td></tr>
- * </table>
- *
- * <p><b>涉及知识点</b>：</p>
- * <ul>
- *   <li><b>「同步接口不做重活」是高并发系统的第一原则</b>。
- *       所有能异步化的都异步化，同步链路只保留「必须立刻给用户答复」的部分。</li>
- *   <li><b>状态机的收敛点</b>：所有状态变更都必须经过
- *       {@code OrderStatus.checkTransferTo()} 白名单校验 + SQL 的 CAS 更新，
- *       不允许在别处直接 {@code updateById} 改 status。
- *       <br>① <b>白名单管「方向对不对」</b>（10 → 50 是否合法），
- *       <b>CAS 管「并发对不对」</b>（此刻订单还是 10 吗）；
- *       ② 两者是<b>互补</b>而非重复 —— 只有 CAS 时，
- *       误写的非法流转（如 40 已核销 → 10 待支付）会照样执行成功并产生脏数据。</li>
- * </ul>
+ * 预约单服务接口  承载预约主链路的全部业务逻辑：
+ *                       预扣 → 落库 → 异步出票 → 支付/超时 → 状态流转
  *
  * @author smart-reserve
  * @since 1.0.0
@@ -121,7 +51,7 @@ public interface ReservationOrderService {
     String createPayment(Long userId, String orderNo, Integer channel);
 
     /**
-     * 模拟支付成功（学习项目专用）。
+     * 模拟支付成功（学习项目用）
      *
      * <p><b>⚠️ 生产环境必须通过 {@code biz.reservation.mock-payment-enabled=false} 关闭</b>，
      * 否则任何人都能调用它把订单「免费」改成已支付。</p>

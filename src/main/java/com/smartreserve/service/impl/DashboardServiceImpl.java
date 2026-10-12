@@ -37,9 +37,6 @@ import java.util.stream.Collectors;
 public class DashboardServiceImpl implements DashboardService {
 
     /** 趋势图最多允许查询的天数（防御性上限，避免有人传 days=100000 把库拖垮） */
-    // 【这个常量在干嘛】趋势图允许查询的最大天数上限（防御性上限）。
-    //   ① 为什么需要：接口参数 days 由前端传入，如果传 days=100000，SQL 会去聚合十万天的数据 —— 这是典型的「参数没护栏」。
-    //   ② 怎么用：下面 getDailyOrders 里 Math.min(Math.max(days,1), MAX_TREND_DAYS) 把入参夹在 [1,90] 之间。
     private static final int MAX_TREND_DAYS = 90;
 
     /** 热门场次的统计回溯窗口 */
@@ -54,10 +51,9 @@ public class DashboardServiceImpl implements DashboardService {
 
     @Override
     @Transactional(readOnly = true)
-    // 【这个方法在干嘛】返回看板顶部四个统计卡片的数据：总用户数、总订单数、总营收、AI 对话数。
-    //   ① 数据来源刻意分成两半：用户数走业务表（实时、量小），订单与营收走预聚合表（量大、可延迟）。
-    //   ② 空值兜底：预聚合表可能还没有数据（比如刚启动、任务还没跑第一轮），所以每个字段都判 null 回落到 0L，
-    //      否则前端拿到 null 会显示成空白或 NaN。
+    // 返回看板顶部四个统计卡片的数据：总用户数、总订单数、总营收、AI 对话数。
+    //    数据来源分成两半：用户数走业务表（实时、量小），订单与营收走预聚合表（量大、可延迟）。
+    //    空值兜底：预聚合表可能还没有数据（比如刚启动、任务还没跑第一轮），所以每个字段都判 null 回落到 0L，
     public DashboardStatsVO getStats() {
         DashboardStatsVO vo = new DashboardStatsVO();
 
