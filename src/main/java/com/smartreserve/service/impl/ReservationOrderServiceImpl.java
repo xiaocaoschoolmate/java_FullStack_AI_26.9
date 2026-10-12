@@ -784,10 +784,10 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
             log.warn("[库存回补] DB 回补未生效（可能已回补过）: bizNo={}, ticketTypeId={}",
                     bizNo, ticketTypeId);
         } else {
-            // 【这段代码在干嘛】只有「真正回补成功」才写流水，与上面的幂等保护保持一致。
-            //   ⚠️ 若无条件写，重复回补会多记一笔 type=4，
-            //      导致「流水净额」比 sold_stock 少 → 对账反而报出反向差异。
-            //      流水必须精确镜像真实发生的库存变更，不能多记也不能少记。
+            //   只有「真正回补成功」才写流水，与上面的幂等保护保持一致 -> DB
+            //   若无条件写，重复回补会多记一笔 type=4，
+            //   导致「流水净额」比 sold_stock 少 → 对账反而报出反向差异。
+            //   流水必须精确镜像真实发生的库存变更，不能多记也不能少记。
             recordStockFlow(bizNo, sessionId, ticketTypeId,
                     StockChangeType.DB_ROLLBACK, quantity, "库存回补");
         }

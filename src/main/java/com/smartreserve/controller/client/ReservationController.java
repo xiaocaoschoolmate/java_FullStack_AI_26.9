@@ -106,7 +106,7 @@ public class ReservationController {
      * @param ex    Sentinel 抛出的 BlockException
      * @return 限流响应
      */
-    // 【这个方法在干嘛】Sentinel 的限流兜底方法：请求被限流时，由它来生成返回值（而不是抛异常）。
+    //   Sentinel 的限流兜底方法：请求被限流时，由它来生成返回值（而不是抛异常）。
     //   ① 签名有硬要求：参数必须与原方法【完全一致】，末尾多一个 BlockException ——
     //      签名对不上会报 NoSuchMethodException，而且是运行到限流那一刻才暴露，所以这里刻意声明成 static 并保留全部参数。
     //   ② 返回码用 429（TOO_MANY_REQUESTS），让前端能识别「是限流」而不是「系统错误」，从而提示「稍后重试」。
@@ -122,7 +122,7 @@ public class ReservationController {
     // ==================================================================================
 
     /**
-     * 查询订单详情。
+     * 查询订单详情
      *
      * @param orderNo 订单号
      * @return 订单详情
@@ -138,7 +138,7 @@ public class ReservationController {
     }
 
     /**
-     * 分页查询「我的预约」。
+     * 分页查询「我的预约」
      *
      * @param query 查询条件
      * @return 订单分页结果
@@ -146,7 +146,7 @@ public class ReservationController {
     @Operation(summary = "我的预约", description = "分页查询当前用户的预约单列表")
     @GetMapping("/my")
     public Result<PageResult<ReservationOrderVO>> myOrders(@Valid ReservationQueryDTO query) {
-        // ⚠️ userId 来自 JWT，不是 query 里的 —— 防水平越权
+        //   userId 来自 JWT，不是 query 里的 —— 防水平越权
         PageResult<ReservationOrderVO> page =
                 reservationOrderService.pageMyOrders(currentUserId(), query);
         return Result.ok(page);
@@ -192,7 +192,7 @@ public class ReservationController {
     }
 
     /**
-     * <b>模拟支付成功</b>（学习项目专用，模拟渠道回调）。
+     * <b>模拟支付成功</b>（学习项目专用，模拟渠道回调）
      *
      * <p><b>⚠️ 生产环境必须关闭</b>（{@code biz.reservation.mock-payment-enabled=false}），
      * 否则任何人都能「免费」把订单改成已支付。</p>
@@ -208,11 +208,8 @@ public class ReservationController {
     @Operation(summary = "模拟支付成功",
             description = "⚠️ 学习项目专用。模拟支付渠道的回调，把订单置为已支付。"
                     + "生产环境必须通过 biz.reservation.mock-payment-enabled=false 关闭")
-    // 【这个接口在干嘛】模拟支付渠道的回调（学习项目专用）。
-    //   ① ⚠️ 生产环境必须关闭：它由配置项 biz.reservation.mock-payment-enabled 控制，
-    //      否则任何人都能调用它「免费」把订单改成已支付；
-    //   ② 它的技术价值在于：最终调用的是与真实回调【完全相同】的 OrderPaymentService.handlePaymentCallback，
-    //      所以幂等、金额校验、状态流转这些关键逻辑都被真实覆盖了，模拟的只是「渠道验签」那一步。
+    //   它的技术价值在于：最终调用的是与真实回调【完全相同】的 OrderPaymentService.handlePaymentCallback，
+    //   所以幂等、金额校验、状态流转这些关键逻辑都被真实覆盖了，模拟的只是「渠道验签」那一步
     @PostMapping("/mock-pay/{outTradeNo}")
     public Result<Void> mockPaySuccess(
             @Parameter(description = "我方支付单号", required = true)
@@ -235,7 +232,7 @@ public class ReservationController {
      */
     @Operation(summary = "加入候补",
             description = "场次售罄后加入候补队列。有人取消时系统会按排队顺序自动递补并通知")
-    // 【这行注解在干嘛】候补接口的限流：按用户每秒最多 3 次（比抢票更严）。
+    // 候补接口的限流：按用户每秒最多 3 次（比抢票更严）。
     //   ① 为什么候补要比抢票更严：候补队列本身是低频操作，用户狂点只会让队列频繁增删、放大 Redis 压力；
     //   ② 限流阈值按接口配置（@RateLimit 的 limit 属性）而不是全局一个值 ——
     //      不同接口的业务重要性不同，一刀切要么管不住要么误伤。
