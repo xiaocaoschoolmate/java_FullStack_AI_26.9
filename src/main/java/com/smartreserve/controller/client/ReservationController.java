@@ -153,7 +153,7 @@ public class ReservationController {
     }
 
     /**
-     * 取消预约。
+     * 取消预约
      *
      * @param orderNo 订单号
      * @return 操作结果

@@ -136,7 +136,7 @@ public class WaitlistServiceImpl implements WaitlistService {
     // ==================================================================================
 
     /**
-     * 加入候补队列。
+     * 加入候补队列  （场次售罄时才有意义）
      *
      * @param userId       用户 ID
      * @param sessionId    场次 ID
@@ -145,7 +145,6 @@ public class WaitlistServiceImpl implements WaitlistService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】用户加入候补队列（场次售罄时才有意义）。
     //   ① 队列用 Redis ZSet 实现：score 用「入队时间戳（+序号）」，天然按时间排序，
     //      取队首/查位次都是 O(log N)，比用 List 的 LPUSH/RPOP 更灵活（能查排名）。
     //   ② 为什么要有候补：抢票场景里没抢到的人不该直接流失，排队等别人取消/超时释放，能提高转化。
@@ -218,7 +217,6 @@ public class WaitlistServiceImpl implements WaitlistService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】用户主动退出候补队列。
     //   ① 从 ZSet 里移除自己的成员，并同步更新数据库里的候补记录状态。
     //   ② 为什么要同时维护 Redis 与 DB 两份：Redis 负责「快速排队与取位次」，DB 负责「持久化与对账」；
     //      两者不一致时（如 Redis 重启丢数据）用 rebuildQueueFromDb 从库里重建队列。
@@ -245,7 +243,8 @@ public class WaitlistServiceImpl implements WaitlistService {
     }
 
     /**
-     * 查询候补状态。
+     * 查询候补状态
+     * 查询自己在候补队列里的状态与位次（前端用来显示「你排在第 3 位」）
      *
      * @param userId       用户 ID
      * @param sessionId    场次 ID
@@ -253,7 +252,6 @@ public class WaitlistServiceImpl implements WaitlistService {
      * @return 候补 VO，未候补时返回 null
      */
     @Override
-    // 【这个方法在干嘛】查询自己在候补队列里的状态与位次（前端用来显示「你排在第 3 位」）。
     //   ① 位次怎么算：用 ZSet 的 rank 操作直接得排名（O(log N)），不需要把整个队列拉出来数。
     //   ② 为什么前端需要位次：候补如果看不到进展，用户会以为没生效而反复点击，反而增加系统压力。
     public WaitlistVO getWaitlistStatus(Long userId, Long sessionId, Long ticketTypeId) {
@@ -288,7 +286,7 @@ public class WaitlistServiceImpl implements WaitlistService {
      * @return 递补成功的用户 ID，无人可递补时返回 null
      */
     @Override
-    // 【这个方法在干嘛】库存释放后，从候补队列里递补出队首的人（核心的「递补」逻辑）。
+    //   库存释放后，从候补队列里递补出队首的人（核心的「递补」逻辑）。
     //   ① 触发时机：订单取消 / 支付超时关闭 / 退款 → 库存回补 → 调用本方法让排队第一的人拿到名额；
     //      另一条触发路径是 WaitlistTimeoutTask —— 递补者超时未支付时，顺延给下一位。
     //   ② 返回值是【userId】，不是候补记录 id —— Redis ZSet 的 member 存的就是 userId。
@@ -413,14 +411,14 @@ public class WaitlistServiceImpl implements WaitlistService {
     }
 
     /**
-     * 处理递补超时。
+     * 处理递补超时
      *
      * @param waitlistId 候补记录 ID
      * @return true 表示已标记过期
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】处理「递补后未按期支付」的情况：把名额让给下一个人。
+    //   处理「递补后未按期支付」的情况：把名额让给下一个人
     //   ① 为什么需要它：递补成功的人如果 5 分钟内不付款，名额不能一直被他占着（和普通订单的超时逻辑同构）。
     //   ② 返回 boolean：true 表示确实处理了（名额已回收），false 表示这个候补已经不在待支付状态（幂等）。
     public boolean handlePromotionTimeout(Long waitlistId) {
@@ -445,7 +443,7 @@ public class WaitlistServiceImpl implements WaitlistService {
      * @return 重建的记录数
      */
     @Override
-    // 【这个方法在干嘛】用数据库里的候补记录重建 Redis 队列（灾备/对账用）。
+    //   用数据库里的候补记录重建 Redis 队列（灾备/对账用）。
     //   ① 什么时候用：Redis 重启导致 ZSet 丢失、或发现 Redis 与 DB 的队列长度不一致时。
     //   ② 为什么以 DB 为准：Redis 是缓存/加速层，数据可能丢；DB 才是持久事实源。
     //   ③ 返回 int 是重建的成员数，便于确认重建结果。
