@@ -51,26 +51,6 @@
 - **W1 / W2（鉴权 + 场次 + 预约主链路）用本地 Redis 3.2 完全够用**，可以立刻开始开发。
 - **P1 候补递补** 与 **W4 AI 向量检索** 需要升级到 **Redis Stack 7.x**（通过 Docker 启动）。
 
-### ⚠️ 关于 `biz.mq.enabled` 开关
-
-RabbitMQ 未启动时，消费者容器会以每秒数十条的频率疯狂重连并打印错误日志，刷爆日志文件。
-
-因此开发环境默认 `biz.mq.enabled=false`（见 `application-dev.yml`），让应用能干净启动。
-
-| 场景                        | 设置                                              |
-| ------------------------- | ----------------------------------------------- |
-| 只做接口联调 / 前端开发（无 RabbitMQ） | `biz.mq.enabled=false`（dev 默认）                  |
-| 跑通预约主链路（需 RabbitMQ）       | 启动时加 `MQ_ENABLED=true`，或改 `application-dev.yml` |
-
-> ⚠️ **实测结论（2026-09-17）：关闭 MQ 后「抢票 → 出票」链路仍然可用。**
-> 因为 `OutboxDeliveryTask` 在 `biz.mq.enabled=false` 时会**直接同步调用** `handleOrderIssue()`，
-> 绕过 RabbitMQ 完成出票（实测订单从 `0 已受理` 推进到 `10 待支付`，票券正常生成，支付链路可继续走通）。
-> 这是给「本地没装 MQ」的降级方案，它验证的正是「Outbox 表 + 消费逻辑」本身；
-> 代价是失去 MQ 提供的削峰与解耦，所以**生产环境仍然必须开启 MQ**（`application-prod.yml` 已强制为 `true`）。
-
----
-
-
 ## 四、目录结构
 
 ```
