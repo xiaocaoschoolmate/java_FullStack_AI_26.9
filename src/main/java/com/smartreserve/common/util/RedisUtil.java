@@ -172,7 +172,7 @@ public class RedisUtil {
     }
 
     /**
-     * <b>SETNX + EXPIRE 的原子版本</b> —— 幂等设计的核心方法。
+     * <b>SETNX + EXPIRE 的原子版本</b> —— 幂等设计的核心方法
      *
      * <p><b>为什么必须用一条命令而不是先 SETNX 再 EXPIRE</b>：
      * 两条命令之间存在时间窗口，若服务在 SETNX 成功后、EXPIRE 执行前宕机，

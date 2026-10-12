@@ -49,116 +49,7 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 预约单服务实现 —— <b>本项目最核心的业务实现</b>
- *
- * <p><b>【在业务链路中的位置和作用】</b></p>
- * <pre>
- *  ┌─ 同步链路（目标 RT &lt; 10ms）─────────────────────────────────────────┐
- *  │  submitReservation()                                                │
- *  │    ① 幂等校验      Redis SETNX                                      │
- *  │    ② 场次校验      状态 + 时间（服务端时间）                          │
- *  │    ③ 票种校验      存在 + 上架 + 归属                                 │
- *  │    ④ 限购占用      Redis Lua「校验+占用」                            │
- *  │    ⑤ 库存预扣      Redis Lua「检查+DECRBY」  ← 防超卖的核心            │
- *  │    ⑥ 订单落库 + Outbox  ★ 唯一的 DB 事务边界（OrderPersistenceService）│
- *  │    ⑦ 返回 orderNo + 倒计时                                          │
- *  └─────────────────────────────────────────────────────────────────────┘
- *                              ↓ Outbox 投递线程
- *  ┌─ 异步链路（MQ 消费者，必须幂等）────────────────────────────────────┐
- *  │  handleOrderIssue()                                                 │
- *  │    ① 状态 CAS     0 CREATED → 10 PENDING_PAY  ← 幂等闸门              │
- *  │    ② DB 库存      sold_stock +N（单阶段直接扣减）                    │
- *  │    ③ 生成票券     票号 + 二维码（uk_ticket_no 兜底幂等）              │
- *  │    ④ 写延时消息    15 分钟后触发超时取消                              │
- *  └─────────────────────────────────────────────────────────────────────┘
- *                              ↓ 支付 / 15 分钟超时
- *  ┌─ 支付链路 ──────────────────────────────────────────────────────────┐
- *  │  createPayment()        10 → 20，创建支付流水                        │
- *  │  mockPaySuccess()       模拟渠道回调                                 │
- *  │  └→ OrderPaymentService.handlePaymentCallback()  幂等 → 校验 → 30 PAID│
- *  └─────────────────────────────────────────────────────────────────────┘
- *                              ↓ 15 分钟未支付
- *  ┌─ 超时链路 ──────────────────────────────────────────────────────────┐
- *  │  handleOrderTimeout()                                               │
- *  │    ① 状态 CAS     10 → 60 TIMEOUT_CLOSED  ← 幂等闸门                 │
- *  │    ② 回补库存      Redis Lua + DB 条件更新                           │
- *  │    ③ 释放限购额度  Redis Lua                                        │
- *  │    ④ 触发候补递补  WaitlistService.promoteNext()                    │
- *  └─────────────────────────────────────────────────────────────────────┘
- * </pre>
- *
- * <p><b>【涉及的技术原理】</b></p>
- * <ol>
- *   <li><b>为什么 {@code submitReservation} 不加 {@code @Transactional}</b>：
- *       Redis 操作<b>不参与</b>数据库事务。若把整个方法包在事务里，
- *       会给人「Redis 扣减也会跟着回滚」的错觉 ——
- *       而实际上 Redis 已经扣掉了，事务回滚不会还回去。
- *       <b>明确事务边界（只包住 DB 写入），Redis 侧用补偿兜底</b>，
- *       比虚假的「全局强一致」更安全。</li>
- *
- *   <li><b>CAS（Compare-And-Swap）状态流转</b>：
- *       所有状态变更都走 {@code UPDATE ... WHERE id=? AND status=?}，
- *       用<b>影响行数</b>判断是否抢占成功。
- *       <br>· 影响行数 = 1 → 本次是「第一个」到达的，执行副作用
- *       <br>· 影响行数 = 0 → 已被其他流程处理，<b>直接返回，绝不重复执行副作用</b>
- *       <br>这是「延时消息 + 定时兜底任务」可能同时触发时的幂等保证。</li>
- *
- *   <li><b>为什么用 status 而不是 version 做 CAS 条件</b>：
- *       「状态」本身就是最精确的并发控制条件，语义比版本号清晰。
- *       {@code WHERE status = 10} 一眼看出「只有待支付才能被取消」；
- *       {@code WHERE version = 3} 需要回溯上下文才知道意图。</li>
- * </ol>
- *
- * <p><b>【业务边界处理】</b></p>
- * <table border="1">
- *   <tr><th>边界场景</th><th>处理方式</th></tr>
- *   <tr><td><b>重复预约</b>（用户连点 / 脚本重放）</td>
- *       <td>三层防护：① Redis SETNX 挡住 99%；
- *           ② {@code uk_request_id} 唯一索引物理兜底；
- *           ③ 捕获 {@code DuplicateKeyException} 返回友好提示</td></tr>
- *   <tr><td><b>库存扣到一半失败</b></td>
- *       <td>分三段处理：
- *           <br>· Redis 预扣成功但落库失败 → 立即回滚 Redis 库存 + 释放额度（catch 块）
- *           <br>· 落库成功但出票失败 → 订单置 90 异常 + 告警
- *           <br>· 进程被 kill（catch 块没执行）→ 由「库存对账任务」扫描补偿</td></tr>
- *   <tr><td><b>Redis 不可用</b></td>
- *       <td>⚠️ <b>快速失败</b>，绝不降级为「查 DB 扣减」——
- *           那会在流量洪峰下打垮数据库。
- *           （注意与限流的 fail-open 策略相反，因为这里关系到正确性）</td></tr>
- *   <tr><td><b>支付回调重复</b></td>
- *       <td>{@code uk_out_trade_no} 唯一索引 + 流水状态 CAS 双重幂等</td></tr>
- *   <tr><td><b>支付金额被篡改</b></td>
- *       <td>回调时必须校验「渠道金额 == 订单应付金额」，不一致则拒绝</td></tr>
- *   <tr><td><b>并发取消</b>（用户点击 + 超时任务同时触发）</td>
- *       <td>状态 CAS 保证只有一个能成功，另一个影响行数 0 直接返回，不重复回补</td></tr>
- * </table>
- *
- * <p><b>【并发扩大 10 倍会先出什么问题】</b></p>
- * <ol>
- *   <li><b>最先出问题：Redis 的 Lua 执行队列</b>。
- *       每次抢票要执行 <b>3 次 Lua</b>（限购占用 + 库存预扣 + 失败时的额度释放）。
- *       Redis 执行 Lua 时阻塞整个实例，QPS 扩大 10 倍后
- *       <b>三次 Lua 叠加会打满 Redis 的 CPU</b>，导致所有 Redis 操作变慢，
- *       进而拖慢整个抢票接口。
- *       <b>应对</b>：① 把「限购占用 + 库存预扣」合并成<b>一个 Lua 脚本</b>，
- *       从 3 次往返降到 2 次；② 引入 Redis 集群做读写分离。</li>
- *   <li><b>其次是 {@code t_reservation_order} 的写入</b>。
- *       订单表有 6 个索引，每次 INSERT 维护 6 棵 B+ 树。
- *       QPS 上万后写入成为瓶颈。
- *       <b>应对</b>：① 按 {@code user_id} 分表（表设计时已固定分片键）；
- *       ② 砍掉非必要索引；③ 订单表只留核心字段，明细拆子表。</li>
- *   <li><b>再次是 {@code idx_status_expire} 的扫描压力</b>。
- *       超时兜底任务每 1 分钟扫一次 {@code status=10 AND expire_time < now()}，
- *       待支付订单量扩大 10 倍后这个范围扫描会变慢。
- *       <b>应对</b>：① 提高扫描频率但缩小 LIMIT；
- *       ② 改用 Redis ZSet 存「待超时订单」（score=过期时间），
- *       用 {@code ZRANGEBYSCORE} 精确取到期订单，完全避开 DB 扫描。</li>
- *   <li><b>最后是订单号生成的碰撞概率</b>。
- *       {@code R + yyyyMMddHHmmss + 4位随机} 在同一秒内只有 9000 种组合，
- *       若单秒订单量超过 9000，碰撞概率会显著上升，
- *       表现为「偶发的唯一键冲突导致下单失败」。
- *       <b>应对</b>：改用雪花 ID 转 36 进制，或用 Redis INCR 号段。</li>
- * </ol>
+ * 预约单服务实现
  *
  * @author smart-reserve
  * @since 1.0.0
@@ -170,9 +61,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
 
     private final ReservationOrderMapper reservationOrderMapper;
     private final TicketTypeMapper ticketTypeMapper;
-    // 【这个依赖在干嘛】库存流水写入。库存的每一次变更（扣减/回补）都必须留痕，
-    //   否则 StockReconcileTask 的「流水净额 == 已售库存」断言永远不成立，
-    //   对账会变成「每轮都报假警报」—— 真出问题时反而被淹没。
     private final StockFlowMapper stockFlowMapper;
     private final OrderTicketMapper orderTicketMapper;
     private final PaymentRecordMapper paymentRecordMapper;
@@ -180,15 +68,13 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     private final SessionService sessionService;
     private final WaitlistService waitlistService;
     private final OrderPersistenceService orderPersistenceService;
-    // 【这个依赖在干嘛】支付回调处理。必须通过注入的 Bean 跨类调用（而非同类内部方法），
-    //   否则 AOP 代理不在场，@Transactional 会静默失效 —— 详见 OrderPaymentService 类注释。
     private final OrderPaymentService orderPaymentService;
     private final RedisUtil redisUtil;
     private final ReservationProperties reservationProperties;
     private final ObjectMapper objectMapper;
 
     /**
-     * 免费订单的支付单号前缀。
+     * 免费订单的支付单号前缀
      * <p>免费订单不落支付流水，所以用该前缀作为「已无需渠道支付」的标记，
      * 前端拿到以它开头的 outTradeNo 时不要再调模拟回调接口。</p>
      */
@@ -199,7 +85,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     // ==================================================================================
 
     /**
-     * 提交预约（抢票）—— <b>目标 RT &lt; 10ms</b>。
+     * 提交预约（抢票）—— <b>目标 RT &lt; 10ms</b>
      *
      * <p>⚠️ 本方法内禁止复杂查询、禁止循环查库、禁止同步调用外部服务。</p>
      *
@@ -211,7 +97,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
      * @return 订单号
      */
     @Override
-    // 【这个方法在干嘛】抢票主链路 —— 整个项目最核心、也是并发风险最高的一段代码。执行顺序：
+    // 抢票主链路 —— 整个项目最核心、也是并发风险最高的一段代码。执行顺序：
     //   ① 幂等拦截（Redis SETNX）→ ② 场次校验（用服务端时间）→ ③ 票种校验 →
     //   ④ 限购占用（Lua 原子「校验+占用」）→ ⑤ 库存预扣（Lua 原子「检查+扣减」）→
     //   ⑥ 订单 + Outbox 同事务落库。前面 3 步在 Redis 上产生副作用，所以失败时必须按步回滚。
@@ -222,7 +108,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
 
         // ---------- ① 幂等校验（Redis 快路径） ----------
         String idempotentKey = String.format(RedisKeyConstants.IDEMPOTENT_REQUEST, userId, requestId);
-        // 【这行代码在干嘛】幂等「快路径」：用 SETNX 抢占 requestId。
+        // 幂等「快路径」：用 SETNX 抢占 requestId。
         //   ① 抢不到（返回 false）说明是重复提交 → 直接抛「请勿重复提交」，连场次都不用查；
         //   ② 为什么需要它：用户连点、客户端重试在网络抖动时非常常见，让这些重复请求在 Redis 层就被挡住，根本落不到 DB；
         //   ③ 它只是快路径 —— DB 侧还有 uk_request_id 唯一索引做最后防线（Redis 挂了也不会重复下单）。
@@ -236,12 +122,9 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         boolean stockDeducted = false;
 
         try {
-            // ---------- ② 场次校验（⚠️ 用服务端时间） ----------
+            // ---------- ② 场次校验（用服务端时间） ----------
             SessionInfo session = sessionService.getSessionEntity(sessionId);
-        // 【这行代码在干嘛】校验场次当前是否「可预约」。
-    //   ① 三重判断：状态是否为放票中 + 当前时间是否已过开售时间 + 是否未到停售时间；
-    //   ② ⚠️ 关键点：时间一律用【服务端时间】（LocalDateTime.now()），不用前端传来的时间 ——
-    //      否则用户改本机系统时间就能提前抢票，绕过售卖窗口。
+            // 校验场次当前是否「可预约」
             validateSessionOnSale(session);
 
             // ---------- ③ 票种校验 ----------
@@ -252,15 +135,15 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                 throw new BizException(ResultCode.TICKET_TYPE_NOT_FOUND, "票种与场次不匹配");
             }
 
+            //每个人最多买几张
             int limit = ticketType.getPerUserLimit() != null
                     ? ticketType.getPerUserLimit()
                     : reservationProperties.getDefaultPerUserLimit();
 
             // ---------- ④ 限购占用（Redis Lua 原子「校验 + 占用」） ----------
-            // 【这行代码在干嘛】占用限购额度（走 Lua 脚本，内部是「读已购数 → 判断超额 → 累加」的原子操作）。
-            //   ① 为什么用独立计数表 + Redis 原子脚本，而不是在订单表上加唯一约束：
-            //      限购是「业务规则」（今天限 2 张、明天可能限 5 张），随时会变；唯一索引是物理约束，改不动，还会误杀合法的第 2 单。
-            //   ② 顺序上它排在库存预扣【之前】：先挡住超额的人，避免白扣一次库存再回滚。
+            //   占用限购额度（走 Lua 脚本，内部是「读已购数 → 判断超额 → 累加」的原子操作）
+
+            // 占用限购额度（Redis Lua 原子「校验 + 占用」）
             occupyQuota(userId, sessionId, ticketTypeId, quantity, limit, session.saleTtlSeconds());
             quotaOccupied = true;
 
@@ -272,22 +155,15 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                     quantity,
                     session.saleTtlSeconds());
 
-                // 【这个判断在干嘛】Lua 返回 -1 表示「库存 key 不存在」（未预热或已过期）。
-                //   ① 处理方式：直接抛 STOCK_NOT_READY 快速失败；
-                //   ② ⚠️ 绝对不能降级成「查数据库扣减」—— 那等于把洪峰流量全部导向 MySQL，
-                //      数据库会被打垮，这是比「抢不到票」严重得多的故障。宁可失败，不可降级。
+                // Lua 返回 -1 表示「库存 key 不存在」（未预热或已过期）
             if (deductResult == null || deductResult == -1L) {
-                // ⚠️ 库存 Key 不存在（未预热或已过期）→ 快速失败。
-                //    绝不能降级为「查 DB 扣减」，那会在流量洪峰下打垮数据库
+                // 库存 Key 不存在（未预热或已过期）→ 快速失败
                 throw new BizException(ResultCode.STOCK_NOT_READY);
             }
             if (deductResult == -2L) {
                 throw new BizException(ResultCode.ORDER_QUANTITY_ILLEGAL);
             }
-                // 【这个判断在干嘛】Lua 返回 0 表示库存不足（票已售罄）。
-                //   ① 抛 STOCK_NOT_ENOUGH → 前端展示「库存不足，手慢了」；
-                //   ② 注意此时【没有】扣到库存（脚本判断后未执行 DECRBY），所以下面补偿时只回滚限购额度、不回补库存；
-                //      这个区分很重要 —— 多回补一次就会产生「幽灵库存」。
+                // Lua 返回 0 表示库存不足（票已售罄）
             if (deductResult == 0L) {
                 throw new BizException(ResultCode.STOCK_NOT_ENOUGH);
             }
@@ -295,10 +171,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
 
             // ---------- ⑥ 订单落库 + Outbox 写入（唯一的 DB 事务边界） ----------
             String traceId = MDC.get(com.smartreserve.common.constant.BizConstants.MDC_TRACE_ID);
-            // 【这行代码在干嘛】把订单和出票消息写进数据库 —— 整条链路【唯一的事务边界】。
-            //   ① 为什么单独抽一个类来做：@Transactional 靠 AOP 代理生效，同类内部 this.xxx() 调用会绕过代理，
-            //      事务会静默失效（不报错、不告警，只在"写失败没回滚"时才暴露）；
-            //   ② 为什么订单和 Outbox 消息必须同事务：否则会留下「有订单但永远不会出票」的孤儿数据。
+            //  把订单和出票消息写进数据库 —— 整条链路【唯一的事务边界】
+            //   为什么订单和 Outbox 消息必须同事务：否则会留下「有订单但永远不会出票」的孤儿数据。
             ReservationOrder order = orderPersistenceService.saveOrderWithIssueMessage(
                     userId, session, ticketType, quantity, requestId, traceId);
 
@@ -749,7 +623,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
      * @param requestId      幂等号
      * @param idempotentKey  幂等 Key
      */
-    // 【这个方法在干嘛】抢票失败后的补偿：把已经产生的 Redis 副作用按【相反顺序】回滚。
+    //   抢票失败后的补偿：把已经产生的 Redis 副作用按【相反顺序】回滚。
     //   ① 顺序是栈式的：先扣库存再占额度 → 回滚时先释放额度再回补库存；顺序反了会让中间态被其他请求观察到；
     //   ② 只回滚「确实做过」的那几步（用 stockDeducted / quotaOccupied 两个布尔标记判断）；
     //   ③ 补偿本身失败不能掩盖原始异常 —— 只记 ERROR 日志，交给库存对账任务兜底修复；
@@ -785,6 +659,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
      *
      * @param session 场次实体
      */
+    //   ① 三重判断：状态是否为放票中 + 当前时间是否已过开售时间 + 是否未到停售时间；
     private void validateSessionOnSale(SessionInfo session) {
         if (!SessionStatus.of(session.getStatus()).canReserve()) {
             throw new BizException(ResultCode.SESSION_NOT_ON_SALE);
@@ -799,7 +674,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     }
 
     /**
-     * 占用限购额度（Redis Lua 原子「校验 + 占用」）。
+     * 占用限购额度（Redis Lua 原子「校验 + 占用」）
      *
      * <p><b>⚠️ {@code ttlSeconds} 必须由场次动态算出（{@link SessionInfo#saleTtlSeconds()}），
      * 不能用固定常量</b>：限购键是<b>首次下单时创建</b>的，Lua 脚本只在

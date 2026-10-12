@@ -35,11 +35,6 @@ import java.util.List;
 @Slf4j
 @Validated
 @RestController
-    // 【这个类在干嘛】运营端知识库管理：查文档列表 + 删除文档。
-    //   ① 为什么放在 /api/admin/** 而不是给 C 端：知识库是「系统内容」，普通用户不该能查能删；
-    //      加上拦截器会校验 userType=2，双重保证（路径前缀 + 账号类型）。
-    //   ② ⚠️ 上传接口不在这里：上传复用 /api/ai/chat/document/upload（上传后异步向量化），
-    //      本类只负责「查看」与「清理」，职责单一。
 @RequestMapping("/api/admin/ai")
 @RequiredArgsConstructor
 @Tag(name = "运营端-知识库管理", description = "AI 知识文档的查询与删除")
@@ -48,12 +43,11 @@ public class AdminAiDocumentController {
     private final AiDocumentAdminService aiDocumentAdminService;
 
     /**
-     * 文档列表。
+     * 文档列表
      *
      * @param status 状态筛选（可空）
      */
     @Operation(summary = "文档列表", description = "查询知识库文档，含状态、分块数、失败原因")
-    // 【这个接口在干嘛】返回知识库文档列表，支持按处理状态筛选。
     //   ① 为什么运营端需要它：RAG 的效果上限取决于知识库质量，运营必须能看到
     //      「哪些文档向量化失败了、失败原因是什么」，否则知识库出错时只能翻服务器日志，等于没人愿意维护。
     //   ② status 传 null 表示查全部（列表页默认视图）；状态码含 0待处理/10解析中/20向量化中/30已生效/40失败/50已下线。
