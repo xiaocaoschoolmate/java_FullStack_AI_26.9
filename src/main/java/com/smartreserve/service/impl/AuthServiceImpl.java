@@ -153,7 +153,7 @@ public class AuthServiceImpl implements AuthService {
         userMapper.updateById(update);
 
         // ---------- ⑤ 签发 token ----------
-        // 给这个用户签发 JWT（C 端 token）。
+        // 给这个用户签发 JWT（C 端 token）
         String token = jwtUtil.createClientToken(user.getId());
 
         log.info("[C端登录成功] userId={}, mobile={}, firstLogin={}", user.getId(), mobile, firstLogin);
@@ -334,7 +334,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
-     * 校验用户账号是否可用。
+     * 校验用户账号是否可用
      *
      * @param user 用户实体
      */
@@ -385,7 +385,7 @@ public class AuthServiceImpl implements AuthService {
         vo.setExpireAt(System.currentTimeMillis() + jwtProperties.getExpireMinutes() * 60 * 1000);
         vo.setUserId(user.getId());
         vo.setNickname(user.getNickname());
-        // ⚠️ 手机号必须脱敏后再返回（个人信息保护法的最小必要原则）
+        // 手机号必须脱敏后再返回（个人信息保护法的最小必要原则）
         vo.setMobileMasked(LoginVO.maskMobile(user.getMobile()));
         vo.setFirstLogin(firstLogin);
         return vo;

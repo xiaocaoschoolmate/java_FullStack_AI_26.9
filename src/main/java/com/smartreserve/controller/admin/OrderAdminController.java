@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 订单查询接口（运营端）
  *
- * <p><b>职责</b>：让运营能跨用户查询订单 —— 补上 W3「预约闭环」缺的最后一块。
+ * <p><b>职责</b>：让运营能跨用户查询订单 「预约闭环」
  * 在此之前，运营端只有场次管理、看板、知识库，<b>看不到用户下的单</b>。</p>
  *
  * <p><b>⚠️ 本 Controller 下所有接口都是只读的</b>：

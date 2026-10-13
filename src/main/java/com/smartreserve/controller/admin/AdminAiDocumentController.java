@@ -60,21 +60,13 @@ public class AdminAiDocumentController {
     }
 
     /**
-     * 删除文档（下线 + 清理向量与分块）。
+     * 删除文档（下线 + 清理向量与分块） （高危操作）
      *
      * @param docId 文档 ID
      */
     @Operation(summary = "删除文档", description = "逻辑删除文档，同时清理向量库与分块（不可恢复）")
-    // 【这行注解在干嘛】删除文档也记操作审计（高危操作）。
-    //   ① 为什么删知识库算高危：它直接影响 AI 客服的回答范围 —— 删错一份文档，
-    //      用户就再也问不到那部分内容，而且现象是「AI 答不出来」，很难联想到是有人删了文档；
-    //   ② 审计日志里会带上传人、删除人、时间与文档标题，出问题能立刻定位。
     @OpLog(action = "AI_DOCUMENT_DELETE", targetType = "AI_DOCUMENT",
             description = "删除知识库文档（含向量与分块清理）")
-    // 【这个接口在干嘛】删除一个知识文档。注意它不只是删一张表 ——
-    //   Service 层会按「先删向量库 → 再失效并逻辑删分块 → 最后逻辑删文档」三步执行，顺序不可颠倒：
-    //   反了会留下「库里查不到、但向量检索仍能命中」的幽灵知识（用户会收到基于已删文档的回答）。
-    //   三步都在同一个数据库事务里，但向量库是外部存储不参与事务，所以只能靠「先动外部」+ 失败回滚来兜。
     @DeleteMapping("/documents/{docId}")
     public Result<Void> deleteDocument(
             @Parameter(description = "文档ID", required = true)

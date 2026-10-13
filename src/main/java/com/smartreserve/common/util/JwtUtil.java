@@ -154,6 +154,7 @@ public class JwtUtil {
      * @return JWT 字符串
      */
     private String createToken(Long subjectId, Integer role, int userType) {
+        // 校验密钥是否已配置且长度足够
         ensureSecretConfigured();
 
         long now = System.currentTimeMillis();
@@ -334,7 +335,7 @@ public class JwtUtil {
     }
 
     /**
-     * 校验密钥是否已配置且长度足够。
+     * 校验密钥是否已配置且长度足够
      *
      * <p><b>为什么要校验长度</b>：HS256 算法要求密钥长度 ≥ 256 bit（32 字节）。
      * 密钥过短会显著降低签名强度，理论上可被暴力破解。

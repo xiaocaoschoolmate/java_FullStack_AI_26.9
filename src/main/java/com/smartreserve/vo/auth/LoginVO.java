@@ -33,7 +33,7 @@ public class LoginVO implements Serializable {
     private String tokenType = "Bearer";
 
     /**
-     * 有效期（秒，相对值）。
+     * 有效期（秒，相对值）
      */
     @Schema(description = "有效期（秒）", example = "7200")
     private Long expireIn;
