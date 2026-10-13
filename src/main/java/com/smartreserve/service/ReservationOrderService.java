@@ -41,7 +41,7 @@ public interface ReservationOrderService {
     void cancelReservation(Long userId, String orderNo);
 
     /**
-     * 发起支付。
+     * 发起支付
      *
      * @param userId  用户 ID
      * @param orderNo 订单号
@@ -53,11 +53,6 @@ public interface ReservationOrderService {
     /**
      * 模拟支付成功（学习项目用）
      *
-     * <p><b>⚠️ 生产环境必须通过 {@code biz.reservation.mock-payment-enabled=false} 关闭</b>，
-     * 否则任何人都能调用它把订单「免费」改成已支付。</p>
-     *
-     * <p><b>为什么模拟支付的技术价值与真实对接等价</b>：
-     * 它走的是<b>完全相同</b>的代码路径（{@link OrderPaymentService#handlePaymentCallback}），
      * 覆盖了「幂等、金额校验、状态流转」三个核心技术点。
      * 真实对接只是多了一个「验签」步骤，不影响对链路的理解。</p>
      *

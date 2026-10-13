@@ -215,9 +215,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // ---------- ① 白名单校验 + 状态 CAS（幂等闸门）----------
-        // 【为什么两步都要】白名单管「方向对不对」（10 → 50 是否合法），
-        //   CAS 管「并发对不对」（此刻订单还是 10 吗）。缺任何一个都有漏洞：
-        //   只有 CAS 时，若某处误写成非法流转（如 40 已核销 → 10 待支付），SQL 照样执行成功。
         OrderStatus.PENDING_PAY.checkTransferTo(OrderStatus.CANCELLED);
         int rows = reservationOrderMapper.updateStatusWithCancelCas(
                 order.getId(),
@@ -236,8 +233,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
                 order.getTicketTypeId(), order.getQuantity());
 
         // ---------- ③ 触发候补递补 ----------
-        // ⚠️ 这一步容易遗漏：库存回补后若有候补用户，
-        //    名额应立刻给他们，而不是留在池子里等下一次抢票
         promoteWaitlistIfNeeded(order.getSessionId(), order.getTicketTypeId(), order.getQuantity());
 
         log.info("[取消预约] orderNo={}, userId={}, quantity={}", orderNo, userId, order.getQuantity());
@@ -258,7 +253,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String createPayment(Long userId, String orderNo, Integer channel) {
-        ReservationOrder order = loadOrderByNo(orderNo);
+        ReservationOrder order = loadOrderByNo(orderNo);// 订单对象
 
         if (!order.getUserId().equals(userId)) {
             throw new BizException(ResultCode.ORDER_NOT_BELONG_TO_USER);
@@ -269,10 +264,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
 
         // 状态机白名单校验：只有「待支付」才能发起支付
         OrderStatus current = order.status();
-        // 【这行代码在干嘛】状态机「白名单」校验：只有「待支付(10)」才允许流转到「支付中(20)」。
-    //   ① 白名单是「只列允许的」，没列的一律拒绝 —— 比黑名单安全：新增状态时忘了配置会直接拒绝，而不是静默放行。
-    //   ② 校验通过后紧接着还要做 CAS 更新（下面那行），因为"校验"和"更新"之间可能被并发插入，
-    //      只有 UPDATE ... WHERE status=旧值 才能真正保证「这段逻辑只有一个线程执行成功」。
+
         current.checkTransferTo(OrderStatus.PAYING);
 
         // CAS：10 待支付 → 20 支付中
@@ -283,15 +275,8 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // ---------- 创建支付流水 ----------
-        // ⚠️ 免费订单（金额 0）不走支付渠道，直接置为已支付
+        //  免费订单（金额 0）不走支付渠道，直接置为已支付
         if (order.isFree()) {
-            // ⚠️ 修复（2026-09-17 联调实测发现）：
-            //    原实现只把状态推到 20（支付中）就 return，但既没有支付流水、
-            //    也不会走任何回调，导致**免费订单永久卡在「支付中」**——
-            //    既不能再支付（payable 只认 10），也不能取消（cancellable 只认 10），
-            //    用户永远拿不到可用票券。这与本行注释声明的「直接置为已支付」不一致。
-            //    修复方式：在 10→20 的 CAS 之后，直接复用支付回调的 CAS（条件 status IN (10,20)，
-            //    见 ReservationOrderMapper.updateStatusForPaidCas），把订单推到 30 已支付。
             // 白名单校验：上面刚完成 10 → 20 的 CAS，此处源状态确定为「支付中」
             OrderStatus.PAYING.checkTransferTo(OrderStatus.PAID);
             int paidRows = reservationOrderMapper.updateStatusForPaidCas(
@@ -318,9 +303,9 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     }
 
     /**
-     * <b>模拟支付成功</b>（学习项目专用）。
+     * <b>模拟支付成功</b>（学习项目专用）
      *
-     * <p><b>【为什么需要它】</b>：真实支付需要商户资质与回调地址，
+     * <p> 真实支付需要商户资质与回调地址，
      * 学习项目无法对接。但「支付回调」这条链路涉及
      * <b>幂等、金额校验、状态流转</b>三个核心技术点，
      * 用一个模拟接口走完全相同的代码路径，
@@ -346,9 +331,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // 复用真实回调的处理逻辑 —— 保证两条路径的代码完全一致
-        // 【为什么是跨类调用】同类内部调用（this.xxx()）会绕过 AOP 代理，
-        //   使 @Transactional 静默失效。因此 handlePaymentCallback 被抽到
-        //   独立的 OrderPaymentService 中，这里通过注入的 Bean 调用（详见该类注释）。
         orderPaymentService.handlePaymentCallback(outTradeNo,
                 "MOCK_" + System.currentTimeMillis(),
                 record.getAmountCent(),
@@ -361,7 +343,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
     // ==================================================================================
 
     /**
-     * 处理异步出票。
+     * 处理异步出票  把订单从「已受理(0)」推进到「待支付(10)」，并生成票券
      *
      * <p><b>幂等保证</b>：订单状态 CAS + {@code uk_ticket_no} 唯一索引。</p>
      *
@@ -369,8 +351,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    // 【这个方法在干嘛】异步出票：把订单从「已受理(0)」推进到「待支付(10)」，并生成票券。
-    //   ① 它是 MQ 消费者调用的（本地无 MQ 时由 OutboxDeliveryTask 直接调用兜底）；
+    //   ① 它是 MQ 消费者调用的
     //   ② 幂等靠「状态 CAS（0→10）+ 票券 uk_ticket_no 唯一索引」双重保证：MQ 重复投递不会重复出票；
     //   ③ 出票时才做两件事：扣数据库 sold_stock（DB 条件更新是防超卖第二层），以及计算 15 分钟后过期时间。
     public void handleOrderIssue(OrderIssueMessage message) {
@@ -386,31 +367,6 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // ---------- ② DB 库存扣减（异步执行，不在同步热点路径上） ----------
-        // ⚠️ 这里直接扣 sold_stock（而非走「先 locked_stock++，出票时 locked→sold」），
-        //    是一个【刻意的设计取舍】：
-        //
-        //   方案A（两阶段：先 locked_stock++，出票时 locked→sold）：
-        //     · 优点：locked_stock 能精确反映「Redis 已扣但 DB 未出票」的在途量，便于对账
-        //     · ❌ 致命缺点：locked_stock++ 必须在【同步抢票路径】执行，
-        //        而那是票种表的【热点行】。每次抢票都要 UPDATE 同一行 →
-        //        行锁竞争 → 抢票接口 RT 从 5ms 涨到几十毫秒 →
-        //        【完全抵消了 Redis 预扣「避免碰热点行」的设计初衷】
-        //
-        //   方案B（本项目：直接扣 sold_stock）：
-        //     · 优点：DB 写入全部在【异步出票】阶段完成，
-        //        同步路径只碰 Redis，行锁竞争被转移到异步侧（可容忍）
-        //     · 代价：locked_stock 恒为 0，失去了「在途量」这个观测指标
-        //
-        //   本项目选 B。因为「抢票接口 RT」是高并发系统的第一优先级。
-        //   ⚠️「失去在途量观测」的补偿（2026-10-05 补齐）：
-        //     StockReconcileTask 改为扫描「长时间停留在 0 已受理」的订单来发现出票堆积。
-        //     这比 locked_stock 更直接 —— locked_stock 只能给出一个数量，
-        //     而堆积订单能给出 orderNo / 用户 / 场次，直接指向要排查的对象。
-        //
-        // ⚠️ 条件 total_stock - sold_stock - locked_stock >= qty 仍然保留：
-        //    它是「DB 侧防超卖的最后一道防线」——
-        //    若 Redis 与 DB 出现不一致（如 Redis 数据丢失后重建），
-        //    这条 SQL 能保证 DB 不会被扣成负数。
         int stockRows = ticketTypeMapper.deductStock(
                 message.getTicketTypeId(), message.getQuantity());
         if (stockRows == 0) {
@@ -427,7 +383,7 @@ public class ReservationOrderServiceImpl implements ReservationOrderService {
         }
 
         // ---------- ②.5 写库存流水（对账依据） ----------
-        // 【这段代码在干嘛】记录「DB 库存扣了多少」到 t_stock_flow。
+        //  记录「DB 库存扣了多少」到 t_stock_flow。
         //   ① 为什么必须写：StockReconcileTask 的断言是
         //      「SUM(change_type=3) - SUM(change_type=4) == sold_stock」，
         //      不写流水这个等式永远不成立 → 对账退化成「每轮都报假警报」，真问题反被淹没；
